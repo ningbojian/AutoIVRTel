@@ -9,6 +9,8 @@ dependencies = []
 
 [project.scripts]
 autoivrtel = "agent.__main__:main"
+autoivrtel-eval = "agent.evaluate:main"
+autoivrtel-bridge = "agent.bridge:main"
 
 [build-system]
 requires = ["setuptools>=68"]

@@ -1,0 +1,107 @@
+"""Run every bundled IVR tree and report navigation metrics."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .policy import RuleBasedPolicy
+from .session import Session
+from .simulator import SimulatorTransport
+
+TREES_DIR = Path(__file__).resolve().parent / "trees"
+
+
+def evaluate_tree(path: Path, policy_factory) -> dict:
+    tree = json.loads(path.read_text(encoding="utf-8"))
+    session = Session(SimulatorTransport(tree), policy_factory(), max_steps=60)
+    result = session.run()
+    reasons = [
+        record["reason"]
+        for record in result.log
+        if record["action_type"] in ("request_human", "handoff", "speak")
+    ]
+    return {
+        "tree": path.stem,
+        "name": tree.get("name", path.stem),
+        "outcome": result.outcome,
+        "steps": result.steps,
+        "elapsed_s": round(result.elapsed_s, 1),
+        "reasons": reasons,
+    }
+
+
+def render_markdown(rows: list[dict]) -> str:
+    lines = [
+        "| IVR 树 | 结果 | 步数 | 模拟时长(s) | 关键动作 |",
+        "|---|---|---|---|---|",
+    ]
+    for row in rows:
+        note = "; ".join(list(dict.fromkeys(row["reasons"]))[:2])
+        lines.append(
+            f'| {row["tree"]} | {row["outcome"]} | {row["steps"]} | '
+            f'{row["elapsed_s"]:.1f} | {note} |'
+        )
+    human = sum(1 for row in rows if row["outcome"] == "human")
+    total = len(rows) or 1
+    lines.append("")
+    lines.append(
+        f"到达真人 {human}/{len(rows)}，平均步数 "
+        f"{sum(row['steps'] for row in rows) / total:.1f}，平均模拟时长 "
+        f"{sum(row['elapsed_s'] for row in rows) / total:.1f}s"
+    )
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+
+    parser = argparse.ArgumentParser(
+        prog="autivrtel-eval",
+        description="Evaluate the decision engine on every bundled IVR tree.",
+    )
+    parser.add_argument(
+        "--policy", choices=["rule", "llm"], default="rule", help="decision policy"
+    )
+    parser.add_argument("--goal", default="转人工", help="call goal")
+    parser.add_argument("--out", type=Path, help="write a markdown report")
+    parser.add_argument("--json", action="store_true", help="print JSON instead of a table")
+    args = parser.parse_args(argv)
+
+    if args.policy == "llm":
+        try:
+            from .llm import OpenAICompatibleClient
+            from .policy import LLMPolicy
+
+            client = OpenAICompatibleClient.from_env()
+            factory = lambda: LLMPolicy(client, goal=args.goal)  # noqa: E731
+        except RuntimeError as exc:
+            print(f"配置错误: {exc}", file=sys.stderr)
+            return 2
+    else:
+        factory = lambda: RuleBasedPolicy(goal=args.goal)  # noqa: E731
+
+    paths = sorted(TREES_DIR.glob("*.json"))
+    if not paths:
+        print(f"没有找到 IVR 树: {TREES_DIR}", file=sys.stderr)
+        return 2
+
+    rows = [evaluate_tree(path, factory) for path in paths]
+
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+    else:
+        report = render_markdown(rows)
+        print(report)
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(report + "\n", encoding="utf-8")
+            print(f"\nwritten to {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

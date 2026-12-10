@@ -1,0 +1,28 @@
+{
+  "name": "长等待场景",
+  "start": "welcome",
+  "human_fallback": "transfer",
+  "nodes": {
+    "welcome": {
+      "type": "menu",
+      "prompt": "欢迎致电示例运营商，转人工请按0",
+      "options": [
+        { "digit": "0", "label": "转人工", "next": "transfer" }
+      ]
+    },
+    "transfer": {
+      "type": "hold",
+      "music_ticks": 5,
+      "next": "queue"
+    },
+    "queue": {
+      "type": "queue",
+      "prompt": "您前面还有5位客户，请稍候",
+      "next": "human"
+    },
+    "human": {
+      "type": "human",
+      "prompt": "您好，人工客服为您服务"
+    }
+  }
+}

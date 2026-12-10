@@ -13,6 +13,15 @@ from .simulator import SimulatorTransport
 DEFAULT_TREE = Path(__file__).resolve().parent / "trees" / "bank.json"
 
 
+def build_policy(policy_name: str, goal: str):
+    if policy_name == "llm":
+        from .llm import OpenAICompatibleClient
+        from .policy import LLMPolicy
+
+        return LLMPolicy(OpenAICompatibleClient.from_env(), goal=goal)
+    return RuleBasedPolicy(goal=goal)
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -24,22 +33,32 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--tree", type=Path, default=DEFAULT_TREE, help="IVR tree JSON file")
     parser.add_argument("--goal", default="转人工", help="call goal, e.g. 转人工")
+    parser.add_argument(
+        "--policy",
+        choices=["rule", "llm"],
+        default="rule",
+        help="decision policy (llm needs LLM_API_KEY / LLM_BASE_URL / LLM_MODEL)",
+    )
     parser.add_argument("--max-steps", type=int, default=40, help="hard loop guard")
     parser.add_argument("--json", action="store_true", help="print the decision log as JSON")
     args = parser.parse_args(argv)
 
+    try:
+        policy = build_policy(args.policy, args.goal)
+    except RuntimeError as exc:
+        print(f"配置错误: {exc}", file=sys.stderr)
+        return 2
+
     tree = json.loads(args.tree.read_text(encoding="utf-8"))
-    session = Session(
-        SimulatorTransport(tree),
-        RuleBasedPolicy(goal=args.goal),
-        max_steps=args.max_steps,
-    )
+    session = Session(SimulatorTransport(tree), policy, max_steps=args.max_steps)
     result = session.run()
 
     if args.json:
         payload = {
             "reached_human": result.reached_human,
+            "outcome": result.outcome,
             "steps": result.steps,
+            "elapsed_s": round(result.elapsed_s, 1),
             "log": result.log,
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -50,9 +69,12 @@ def main(argv: list[str] | None = None) -> int:
             if record["action_value"]:
                 action += f' {record["action_value"]}'
             print(f'[{record["step"]:02d}] {event[:58]:<58} -> {action}  # {record["reason"]}')
-        print(f"\nreached_human={result.reached_human} steps={result.steps}")
+        print(
+            f"\noutcome={result.outcome} reached_human={result.reached_human} "
+            f"steps={result.steps} elapsed={result.elapsed_s:.1f}s"
+        )
 
-    return 0 if result.reached_human else 1
+    return 0 if result.outcome == "human" else 1
 
 
 if __name__ == "__main__":

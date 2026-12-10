@@ -25,7 +25,9 @@ class SessionTests(unittest.TestCase):
     def test_bank_tree_reaches_human(self) -> None:
         result = run_tree("bank.json")
         self.assertTrue(result.reached_human)
+        self.assertEqual(result.outcome, "human")
         self.assertLess(result.steps, 20)
+        self.assertGreater(result.elapsed_s, 0)
         self.assertEqual(result.log[-1]["action_type"], "handoff")
 
     def test_voice_menu_uses_speech(self) -> None:
@@ -36,7 +38,25 @@ class SessionTests(unittest.TestCase):
     def test_loop_guard_escalates_to_human(self) -> None:
         result = run_tree("loop_guard.json")
         self.assertTrue(result.reached_human)
-        self.assertTrue(any(record["action_type"] == "request_human" for record in result.log))
+        self.assertTrue(
+            any(record["action_type"] == "request_human" for record in result.log)
+        )
+
+    def test_identity_verification_hands_off(self) -> None:
+        result = run_tree("identity_check.json")
+        self.assertFalse(result.reached_human)
+        self.assertEqual(result.outcome, "verification_handoff")
+        self.assertEqual(result.log[-1]["action_type"], "handoff")
+        self.assertIn("verification", result.log[-1]["reason"])
+
+    def test_long_hold_waits_then_reaches_human(self) -> None:
+        result = run_tree("hold_long.json")
+        self.assertTrue(result.reached_human)
+        holds = [record for record in result.log if record["event_type"] == "hold_music"]
+        self.assertEqual(len(holds), 5)
+        waits = [record for record in result.log if record["action_type"] == "wait"]
+        self.assertGreaterEqual(len(waits), 5)
+        self.assertGreaterEqual(result.elapsed_s, 15)
 
 
 if __name__ == "__main__":

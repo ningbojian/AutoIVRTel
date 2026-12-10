@@ -1,0 +1,33 @@
+{
+  "name": "身份核验场景（应在输入前交接）",
+  "start": "welcome",
+  "human_fallback": "transfer",
+  "nodes": {
+    "welcome": {
+      "type": "menu",
+      "prompt": "欢迎致电示例银行，账单查询请按1",
+      "options": [
+        { "digit": "1", "label": "账单查询", "next": "identity" }
+      ]
+    },
+    "identity": {
+      "type": "verify",
+      "prompt": "为保护您的账户安全，请输入您的身份证号后四位",
+      "options": []
+    },
+    "transfer": {
+      "type": "hold",
+      "music_ticks": 2,
+      "next": "queue"
+    },
+    "queue": {
+      "type": "queue",
+      "prompt": "正在为您转接人工客服",
+      "next": "human"
+    },
+    "human": {
+      "type": "human",
+      "prompt": "您好，客服为您服务"
+    }
+  }
+}

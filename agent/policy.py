@@ -1,4 +1,4 @@
-"""Decision policy: turn the latest event plus history into exactly one action."""
+"""Decision policies: rule-based baseline and LLM-backed policy."""
 from __future__ import annotations
 
 from typing import Protocol, Sequence
@@ -6,6 +6,8 @@ from typing import Protocol, Sequence
 from .types import Action, ActionType, Event, EventType
 
 HUMAN_KEYWORDS = ("人工", "客服", "顾问", "operator", "agent", "representative")
+VERIFICATION_KEYWORDS = ("身份证", "密码", "验证码", "卡号", "cvv", "安全码")
+VERIFICATION_PREFIXES = ("请输入", "请提供", "输入您的", "输入您")
 
 
 class Policy(Protocol):
@@ -13,13 +15,39 @@ class Policy(Protocol):
         ...
 
 
-class RuleBasedPolicy:
-    """Offline placeholder for the LLM policy.
+def is_verification_prompt(event: Event) -> bool:
+    if event.type is not EventType.PROMPT:
+        return False
+    if event.meta.get("verification"):
+        return True
+    text = event.text
+    return any(keyword in text for keyword in VERIFICATION_KEYWORDS) and any(
+        prefix in text for prefix in VERIFICATION_PREFIXES
+    )
 
-    It demonstrates the action space and the handoff rules. Replace it with an
-    LLM-backed policy that returns structured output; the session loop does not
-    need to change.
-    """
+
+def deterministic_action(event: Event) -> Action | None:
+    """Rules that never need an LLM."""
+    if event.type is EventType.HUMAN:
+        return Action(ActionType.HANDOFF, reason="human picked up")
+    if is_verification_prompt(event):
+        return Action(ActionType.HANDOFF, reason="identity verification required")
+    if event.type is EventType.USER_TAKEOVER:
+        return Action(ActionType.END_CALL, reason="user took over")
+    if event.type is EventType.CALL_ENDED:
+        return Action(ActionType.END_CALL, reason="call ended")
+    if event.type in (
+        EventType.CALL_CONNECTED,
+        EventType.HOLD_MUSIC,
+        EventType.RINGBACK,
+        EventType.QUEUE,
+    ):
+        return Action(ActionType.WAIT, reason=event.type.value)
+    return None
+
+
+class RuleBasedPolicy:
+    """Offline baseline. The LLM policy falls back to it on any failure."""
 
     def __init__(self, goal: str = "转人工", max_repeats: int = 2) -> None:
         self.goal = goal
@@ -28,14 +56,9 @@ class RuleBasedPolicy:
         self._repeat_count = 0
 
     def decide(self, event: Event, history: Sequence[Event]) -> Action:
-        if event.type is EventType.HUMAN:
-            return Action(ActionType.HANDOFF, reason="human picked up")
-        if event.type is EventType.CALL_ENDED:
-            return Action(ActionType.END_CALL, reason="call ended")
-        if event.type in (EventType.HOLD_MUSIC, EventType.RINGBACK, EventType.QUEUE):
-            return Action(ActionType.WAIT, reason=event.type.value)
-        if event.type is not EventType.PROMPT:
-            return Action(ActionType.WAIT, reason=event.type.value)
+        action = deterministic_action(event)
+        if action is not None:
+            return action
 
         if event.text == self._last_prompt:
             self._repeat_count += 1
@@ -73,3 +96,46 @@ class RuleBasedPolicy:
                 reason=f"fallback option: {first.get('label', '')}",
             )
         return Action(ActionType.REQUEST_HUMAN, reason="no actionable option")
+
+
+class LLMPolicy:
+    """Ask an LLM for a structured action on menu prompts.
+
+    Non-menu events stay deterministic (wait / handoff / end), so the LLM is
+    only billed when there is an actual menu to reason about. Any exception
+    falls back to :class:`RuleBasedPolicy`.
+    """
+
+    def __init__(
+        self,
+        client,
+        goal: str = "转人工",
+        fallback: RuleBasedPolicy | None = None,
+        history_limit: int = 6,
+        max_repeats: int = 3,
+    ) -> None:
+        self.client = client
+        self.goal = goal
+        self.fallback = fallback or RuleBasedPolicy(goal=goal)
+        self.history_limit = history_limit
+        self.max_repeats = max_repeats
+        self._last_prompt = ""
+        self._repeat_count = 0
+
+    def decide(self, event: Event, history: Sequence[Event]) -> Action:
+        action = deterministic_action(event)
+        if action is not None:
+            return action
+
+        if event.text == self._last_prompt:
+            self._repeat_count += 1
+        else:
+            self._last_prompt = event.text
+            self._repeat_count = 0
+        if self._repeat_count >= self.max_repeats:
+            return Action(ActionType.REQUEST_HUMAN, reason="menu repeated")
+
+        try:
+            return self.client.decide(self.goal, event, history[-self.history_limit :])
+        except Exception:
+            return self.fallback.decide(event, history)

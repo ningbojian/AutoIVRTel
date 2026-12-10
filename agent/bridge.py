@@ -1,0 +1,190 @@
+"""Minimal HTTP bridge between an Android executor and the decision engine.
+
+The executor (on the phone) sends recognized events; the bridge returns one
+structured action. Text-only by design: audio capture, ASR and TTS stay on
+the device. Binds to 127.0.0.1 by default; put a token in front of it before
+exposing it on a LAN.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from .policy import RuleBasedPolicy
+from .session import Session
+from .types import Event, EventType
+
+
+def event_from_payload(payload: dict) -> Event:
+    type_value = payload.get("type")
+    try:
+        event_type = EventType(type_value)
+    except ValueError:
+        raise ValueError(f"unknown event type: {type_value}") from None
+    return Event(
+        event_type,
+        text=str(payload.get("text", "")),
+        meta=dict(payload.get("meta") or {}),
+    )
+
+
+class BridgeSession:
+    """One live call: policy state, event history and decision log."""
+
+    def __init__(self, goal: str = "转人工", policy=None) -> None:
+        self.call_id = uuid.uuid4().hex
+        self.goal = goal
+        self.session = Session(transport=None, policy=policy or RuleBasedPolicy(goal=goal))
+        self.done = False
+
+    def push(self, payload: dict) -> dict:
+        if self.done:
+            raise ValueError("call already finished")
+        event = event_from_payload(payload)
+        action = self.session.step(event)
+        if action.type.value in ("handoff", "end_call"):
+            self.done = True
+        response = {
+            "action": {
+                "type": action.type.value,
+                "value": action.value,
+                "reason": action.reason,
+            },
+            "done": self.done,
+            "summary": None,
+        }
+        if self.done:
+            response["summary"] = self.summary()
+        return response
+
+    def summary(self) -> dict:
+        result = self.session.result()
+        return {
+            "call_id": self.call_id,
+            "goal": self.goal,
+            "steps": result.steps,
+            "outcome": result.outcome,
+            "reached_human": result.reached_human,
+        }
+
+
+class BridgeHandler(BaseHTTPRequestHandler):
+    sessions: dict[str, BridgeSession] = {}
+    policy_factory = staticmethod(lambda goal: RuleBasedPolicy(goal=goal))
+
+    def _send(self, status: int, payload: dict | None = None) -> None:
+        body = b"" if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        if payload is not None:
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def _read_json(self) -> dict:
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0:
+            return {}
+        return json.loads(self.rfile.read(length).decode("utf-8"))
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path == "/health":
+            self._send(200, {"ok": True, "calls": len(self.sessions)})
+            return
+        if self.path.startswith("/calls/"):
+            bridge = self.sessions.get(self.path.split("/")[2])
+            if bridge is None:
+                self._send(404, {"error": "call not found"})
+                return
+            self._send(200, bridge.summary())
+            return
+        self._send(404, {"error": "not found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        try:
+            payload = self._read_json()
+        except json.JSONDecodeError:
+            self._send(400, {"error": "invalid JSON body"})
+            return
+
+        if self.path == "/calls":
+            goal = str(payload.get("goal") or "转人工")
+            bridge = BridgeSession(goal=goal, policy=self.policy_factory(goal))
+            self.sessions[bridge.call_id] = bridge
+            self._send(201, {"call_id": bridge.call_id, "goal": goal})
+            return
+
+        if self.path.startswith("/calls/") and self.path.endswith("/events"):
+            call_id = self.path.split("/")[2]
+            bridge = self.sessions.get(call_id)
+            if bridge is None:
+                self._send(404, {"error": "call not found"})
+                return
+            try:
+                self._send(200, bridge.push(payload))
+            except ValueError as exc:
+                self._send(400, {"error": str(exc)})
+            return
+
+        self._send(404, {"error": "not found"})
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        if self.path.startswith("/calls/"):
+            call_id = self.path.split("/")[2]
+            if self.sessions.pop(call_id, None) is None:
+                self._send(404, {"error": "call not found"})
+                return
+            self._send(204)
+            return
+        self._send(404, {"error": "not found"})
+
+    def log_message(self, format: str, *args) -> None:  # noqa: A002
+        pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+
+    parser = argparse.ArgumentParser(
+        prog="autivrtel-bridge",
+        description="Expose the decision engine over HTTP for an Android executor.",
+    )
+    parser.add_argument("--host", default="127.0.0.1", help="bind address (default: localhost)")
+    parser.add_argument("--port", type=int, default=8765, help="bind port")
+    parser.add_argument("--policy", choices=["rule", "llm"], default="rule")
+    args = parser.parse_args(argv)
+
+    if args.policy == "llm":
+        try:
+            from .llm import OpenAICompatibleClient
+            from .policy import LLMPolicy
+
+            client = OpenAICompatibleClient.from_env()
+            BridgeHandler.policy_factory = staticmethod(
+                lambda goal: LLMPolicy(client, goal=goal)
+            )
+        except RuntimeError as exc:
+            print(f"配置错误: {exc}", file=sys.stderr)
+            return 2
+    else:
+        BridgeHandler.policy_factory = staticmethod(lambda goal: RuleBasedPolicy(goal=goal))
+
+    server = ThreadingHTTPServer((args.host, args.port), BridgeHandler)
+    print(f"AutoIVRTel bridge listening on http://{args.host}:{args.port} (policy={args.policy})")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

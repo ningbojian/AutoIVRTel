@@ -5,6 +5,7 @@ __pycache__/
 venv/
 .env
 .env.*
+!.env.example
 
 # Android / Gradle（后续执行端）
 .gradle/
