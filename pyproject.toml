@@ -1,0 +1,21 @@
+[project]
+name = "autoivrtel"
+version = "0.1.0"
+description = "全自动 IVR 电话代办 Agent 的决策核心与离线模拟器"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = []
+
+[project.scripts]
+autoivrtel = "agent.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["agent"]
+
+[tool.setuptools.package-data]
+agent = ["trees/*.json"]

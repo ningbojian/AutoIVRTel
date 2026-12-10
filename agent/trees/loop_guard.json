@@ -1,0 +1,20 @@
+{
+  "name": "无人工选项的循环菜单",
+  "start": "welcome",
+  "human_fallback": "transfer",
+  "nodes": {
+    "welcome": {
+      "type": "menu",
+      "prompt": "请按1继续，按2返回",
+      "options": [
+        { "digit": "1", "label": "继续", "next": "welcome" },
+        { "digit": "2", "label": "返回", "next": "welcome" }
+      ]
+    },
+    "transfer": { "type": "hold", "music_ticks": 1, "next": "human" },
+    "human": {
+      "type": "human",
+      "prompt": "人工客服为您服务"
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "name": "示例运营商语音导航",
+  "start": "welcome",
+  "human_fallback": "transfer",
+  "nodes": {
+    "welcome": {
+      "type": "menu",
+      "voice": true,
+      "prompt": "欢迎致电示例运营商，请直接说出您要办理的业务，或按0转人工",
+      "options": [
+        { "digit": "0", "label": "转人工", "next": "transfer" }
+      ],
+      "voice_options": [
+        { "keywords": ["转人工", "人工", "客服"], "next": "transfer" },
+        { "keywords": ["流量", "套餐", "话费"], "next": "hold" }
+      ]
+    },
+    "transfer": { "type": "hold", "music_ticks": 2, "next": "queue" },
+    "hold": { "type": "hold", "music_ticks": 2, "next": "queue" },
+    "queue": {
+      "type": "queue",
+      "prompt": "您前面还有1位客户，请稍候",
+      "next": "human"
+    },
+    "human": {
+      "type": "human",
+      "prompt": "您好，客服为您服务"
+    }
+  }
+}

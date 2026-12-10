@@ -1,0 +1,54 @@
+{
+  "name": "示例银行热线",
+  "start": "welcome",
+  "human_fallback": "transfer",
+  "nodes": {
+    "welcome": {
+      "type": "menu",
+      "prompt": "欢迎致电示例银行，个人业务请按1，公司业务请按2",
+      "options": [
+        { "digit": "1", "label": "个人业务", "next": "personal" },
+        { "digit": "2", "label": "公司业务", "next": "corporate" }
+      ]
+    },
+    "personal": {
+      "type": "menu",
+      "prompt": "个人业务请选择：信用卡请按1，储蓄卡请按2，贷款请按3",
+      "options": [
+        { "digit": "1", "label": "信用卡", "next": "credit" },
+        { "digit": "2", "label": "储蓄卡", "next": "debit" },
+        { "digit": "3", "label": "贷款", "next": "loan" }
+      ]
+    },
+    "credit": {
+      "type": "menu",
+      "prompt": "信用卡业务：账单查询请按1，挂失请按2，转人工请按0",
+      "options": [
+        { "digit": "1", "label": "账单查询", "next": "hold" },
+        { "digit": "2", "label": "挂失", "next": "hold" },
+        { "digit": "0", "label": "转人工", "next": "transfer" }
+      ]
+    },
+    "corporate": {
+      "type": "menu",
+      "prompt": "公司业务请按1，转人工请按0",
+      "options": [
+        { "digit": "1", "label": "对公账户", "next": "hold" },
+        { "digit": "0", "label": "转人工", "next": "transfer" }
+      ]
+    },
+    "debit": { "type": "hold", "music_ticks": 2, "next": "queue" },
+    "loan": { "type": "hold", "music_ticks": 2, "next": "queue" },
+    "hold": { "type": "hold", "music_ticks": 2, "next": "queue" },
+    "transfer": { "type": "hold", "music_ticks": 3, "next": "queue" },
+    "queue": {
+      "type": "queue",
+      "prompt": "您前面还有2位客户，请稍候",
+      "next": "human"
+    },
+    "human": {
+      "type": "human",
+      "prompt": "您好，客服专员为您服务"
+    }
+  }
+}
