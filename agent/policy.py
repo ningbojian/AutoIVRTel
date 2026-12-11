@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Protocol, Sequence
 
+from .text_understanding import extract_answer
 from .types import (
     HUMAN_KEYWORDS,
     Action,
@@ -43,6 +44,8 @@ def goal_action(event: Event, goal: CallGoal) -> Action | None:
     if is_verification_prompt(event):
         return None
     answer = event.meta.get("answer")
+    if not answer:
+        answer = extract_answer(event.text, goal)
     if event.meta.get("goal_reached") or answer:
         text = str(answer or event.text).strip()
         return Action(

@@ -16,9 +16,10 @@
 | 实时进度摘要 | 完成 | CLI + bridge 每次事件返回 |
 | 评估器（目标达成率/到达率/步数/时长） | 完成 | `python -m agent.evaluate` |
 | 执行端 HTTP bridge + 协议 | 完成 | BridgeSession 单测 + 实际 HTTP 请求 |
+| 自由文本菜单/结果解析（无 meta 时） | 完成，启发式 | 单测 + 纯文本链路测试 |
 | 示例 IVR 树 6 棵（默认运营商） | 完成 | 全部跑通 |
-| 测试 | 61 个，全部离线通过 | `python -m unittest discover -s tests -v` |
-| Android 执行端 | **未实现，只有方案** | `docs/android-executor.md` |
+| 测试 | 75 个，全部离线通过 | `python -m unittest discover -s tests -v` |
+| Android 执行端 | **V0 通话副驾已完成**（独立仓库）：拨号/免提/系统 ASR/提示/通知/手动确认人工；自动 DTMF 与端上 ASR 未实现 | 编译通过；待真机验证 |
 | iOS | **端侧不可行；云端模式已写方案** | README / docs |
 
 当前评估结果：
@@ -267,17 +268,18 @@ iOS App ──WebRTC/SIP──► 云端网关 ──PSTN──► 商家 IVR
 - **I16** 免费 LLM 模型可能限流或下线，需要监控并保留备选模型。
 - **I17** 端侧 ASR 会把 sherpa-onnx 运行时和中文模型打进 APK 或首次下载，包体/内存/电量/低端机延迟需实测；8kHz 通话音频和免提回声会影响准确率，需 V0/V1 真机采集验证。
 - **I18** 目标类型自动推断是启发式：`查/余额/流量/套餐/账单` → query，`办理/取消/修改/投诉` → handoff；歧义目标请用 `--goal-kind` 或 bridge 的 `goal_kind` 显式指定。
-- **I19** 查询答案目前由执行端识别后通过 `meta.goal_reached` / `meta.answer` 传入；模拟器用 `result` 节点演示。真实 ASR 的答案抽取（余额/流量/套餐 + 数字单位）尚未实现。
+- **I19** 查询答案现在有两层来源：执行端可显式传 `meta.goal_reached` / `meta.answer`（更可靠）；只发文本时 bridge 用目标关键词 + 金额/流量/时长单位启发式抽取（如「余额为 58.30 元」「剩余 12.5GB」）。复杂句式、方言和 ASR 错字仍可能漏检。
 - **I20** 目标链是顺序执行，依赖查询结果后 IVR 仍提供继续菜单/人工入口；如果查询后直接挂断，后续目标会标记 `unresolved`。暂不支持条件目标（如“余额低于 50 才转人工”）、并行目标或链中多个 handoff。
-- **I21** Android 执行端还没有处理 `report` 的结果通知/朗读/继续监听，当前只有 bridge 协议与 Python 侧逻辑。
+- **I21** Android V0 已能显示 `report` 结果、在通知里给出提示并继续监听下一目标；还没有 TTS 朗读，也不会自动按 `report` 后的菜单。
 - **I22** 目标链目前在模拟树里验证（`carrier`/`bank`/`voice_carrier` 增加了查询后菜单）；真实热线是否有“查询后返回主菜单/转人工”的入口、以及 DTMF 是否仍有效，需要真实采集验证。
+- **I23** Android V0 尚未真机验证：系统语音识别在通话中是否可用、免提回声、厂商后台限制都因机型而异；真人接通由用户点「已接通人工」后发送 `human` 事件，暂不能自动检测。
 
 ## 八、验收命令（约 10 分钟）
 
 ```bash
 cd C:/Users/Lenovo/Desktop/job/repos/AutoIVRTel
 
-# 1) 61 个离线测试
+# 1) 75 个离线测试
 python -m unittest discover -s tests -v
 
 # 2) 默认运营商场景：到达真人 + 摘要

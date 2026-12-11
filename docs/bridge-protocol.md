@@ -75,13 +75,13 @@ curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
 | `prompt` | `text`, `meta.options`, `meta.voice`, `meta.verification`, `meta.goal_reached`, `meta.answer` | IVR 播报/菜单/查询结果 |
 | `hold_music` | — | 等待音乐 |
 | `queue` | `text` | 排队播报 |
-| `human` | `text` | 真人接听 |
+| `human` | `text` | 真人接听。执行端无法自动判断时（如 V0），由用户确认后发送 |
 | `user_takeover` | — | 用户主动接管 |
 | `call_ended` | — | 通话结束 |
 
-`meta.options` 形如 `[{"digit":"1","label":"查询"}]`。`meta.voice=true` 表示支持语音菜单；`meta.verification=true` 表示身份核验，策略会立即交接。
+`meta.options` 形如 `[{"digit":"1","label":"查询"}]`。执行端可以只发 `type` 和 `text`：bridge 会从中文播报里尝试解析「话费查询请按1」「按1查询话费」「1、话费查询」这类菜单，显式 `meta.options` 优先。`meta.voice=true` 表示支持语音菜单；`meta.verification=true` 表示身份核验，策略会立即交接。
 
-查到结果时，执行端把 IVR 的答案放进 `meta.answer`，并置 `meta.goal_reached=true`；策略会返回 `report`。单目标时通话结束；目标链会继续下一项，执行端不要立即挂断。例如：
+查到结果时，执行端把 IVR 的答案放进 `meta.answer`，并置 `meta.goal_reached=true`；策略会返回 `report`。如果执行端只发文本，bridge 也会用目标关键词加金额/流量单位（如「余额为 58.30 元」「剩余 12.5GB」）尝试提取结果；显式 meta 更可靠。单目标时通话结束；目标链会继续下一项，执行端不要立即挂断。例如：
 
 ```json
 {

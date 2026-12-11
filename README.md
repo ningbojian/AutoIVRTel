@@ -52,7 +52,7 @@ python -m agent --goal "查话费 → 查流量 → 转人工"    # 也可用箭
 python -m agent --tree agent/trees/bank.json --goal 查账单
 python -m agent --tree agent/trees/voice_carrier.json --goal 查流量
 python -m agent --json                   # JSON 决策日志 + 摘要
-python -m unittest discover -s tests -v  # 61 个离线测试
+python -m unittest discover -s tests -v  # 75 个离线测试
 ```
 
 评估所有场景（按目标链）：
@@ -206,7 +206,7 @@ agent/
   bridge.py      执行端 HTTP bridge
   evaluate.py    全场景评估
   trees/         6 棵示例 IVR 树（虚构菜单，默认运营商）
-tests/           61 个离线测试
+tests/           75 个离线测试
 docs/            执行端方案与 bridge 协议
 REVIEW.md        验收记录：决定、疑问、限制
 ```

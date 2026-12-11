@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .policy import RuleBasedPolicy
 from .session import Session
+from .text_understanding import is_voice_prompt, parse_menu_options
 from .types import Event, EventType, build_goals
 
 
@@ -24,11 +25,17 @@ def event_from_payload(payload: dict) -> Event:
         event_type = EventType(type_value)
     except ValueError:
         raise ValueError(f"unknown event type: {type_value}") from None
-    return Event(
-        event_type,
-        text=str(payload.get("text", "")),
-        meta=dict(payload.get("meta") or {}),
-    )
+    text = str(payload.get("text", ""))
+    meta = dict(payload.get("meta") or {})
+    if event_type is EventType.PROMPT:
+        # Real executors only send text; recover menu structure from it.
+        if not meta.get("options"):
+            options = parse_menu_options(text)
+            if options:
+                meta["options"] = options
+        if not meta.get("voice") and is_voice_prompt(text):
+            meta["voice"] = True
+    return Event(event_type, text=text, meta=meta)
 
 
 class BridgeSession:
