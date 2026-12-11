@@ -10,7 +10,7 @@ from .policy import RuleBasedPolicy
 from .session import Session
 from .simulator import SimulatorTransport
 
-DEFAULT_TREE = Path(__file__).resolve().parent / "trees" / "bank.json"
+DEFAULT_TREE = Path(__file__).resolve().parent / "trees" / "carrier.json"
 
 
 def build_policy(policy_name: str, goal: str):
@@ -59,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
             "outcome": result.outcome,
             "steps": result.steps,
             "elapsed_s": round(result.elapsed_s, 1),
+            "summary": result.summary,
             "log": result.log,
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -69,8 +70,9 @@ def main(argv: list[str] | None = None) -> int:
             if record["action_value"]:
                 action += f' {record["action_value"]}'
             print(f'[{record["step"]:02d}] {event[:58]:<58} -> {action}  # {record["reason"]}')
+        print(f"\n{result.summary}")
         print(
-            f"\noutcome={result.outcome} reached_human={result.reached_human} "
+            f"outcome={result.outcome} reached_human={result.reached_human} "
             f"steps={result.steps} elapsed={result.elapsed_s:.1f}s"
         )
 

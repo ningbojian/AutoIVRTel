@@ -1,4 +1,8 @@
-"""OpenAI-compatible LLM client with structured action output (stdlib only)."""
+"""OpenAI-compatible LLM client with structured action output (stdlib only).
+
+Defaults target Zhipu's free text model (GLM-4.7-Flash). Any OpenAI-compatible
+endpoint works by setting LLM_BASE_URL / LLM_MODEL.
+"""
 from __future__ import annotations
 
 import json
@@ -23,8 +27,8 @@ SYSTEM_PROMPT = """你是电话 IVR 导航 Agent 的决策器。唯一目标：�
 - 绝对不要选择需要输入密码、验证码、身份证号、卡号的选项；遇到身份核验用 handoff。
 - value 只填按键数字（dtmf）或一句简短中文（speak）。"""
 
-DEFAULT_BASE_URL = "https://api.openai.com/v1"
-DEFAULT_MODEL = "gpt-4o-mini"
+DEFAULT_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
+DEFAULT_MODEL = "glm-4.7-flash"
 
 
 @dataclass
@@ -37,18 +41,26 @@ class LLMConfig:
 
     @classmethod
     def from_env(cls) -> "LLMConfig":
-        api_key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        api_key = (
+            os.environ.get("LLM_API_KEY")
+            or os.environ.get("ZAI_API_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+        )
         if not api_key:
             raise RuntimeError(
-                "未配置 LLM_API_KEY（或 OPENAI_API_KEY）。"
-                "请复制 .env.example 并设置你的 OpenAI 兼容接口密钥。"
+                "未配置 LLM_API_KEY（智谱 API Key，也兼容 ZAI_API_KEY / OPENAI_API_KEY）。"
+                "请按 .env.example 设置环境变量。"
             )
         return cls(
             api_key=api_key,
             base_url=os.environ.get("LLM_BASE_URL")
+            or os.environ.get("ZAI_BASE_URL")
             or os.environ.get("OPENAI_BASE_URL")
             or DEFAULT_BASE_URL,
-            model=os.environ.get("LLM_MODEL") or os.environ.get("OPENAI_MODEL") or DEFAULT_MODEL,
+            model=os.environ.get("LLM_MODEL")
+            or os.environ.get("ZAI_MODEL")
+            or os.environ.get("OPENAI_MODEL")
+            or DEFAULT_MODEL,
         )
 
 

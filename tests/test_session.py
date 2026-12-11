@@ -28,7 +28,15 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(result.outcome, "human")
         self.assertLess(result.steps, 20)
         self.assertGreater(result.elapsed_s, 0)
+        self.assertIn("已到达真人客服", result.summary)
         self.assertEqual(result.log[-1]["action_type"], "handoff")
+
+    def test_carrier_tree_prefers_human_option(self) -> None:
+        result = run_tree("carrier.json")
+        self.assertTrue(result.reached_human)
+        self.assertEqual(result.outcome, "human")
+        self.assertEqual(result.log[0]["action_value"], "0")
+        self.assertGreaterEqual(result.elapsed_s, 12)
 
     def test_voice_menu_uses_speech(self) -> None:
         result = run_tree("voice_carrier.json")
@@ -48,6 +56,8 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(result.outcome, "verification_handoff")
         self.assertEqual(result.log[-1]["action_type"], "handoff")
         self.assertIn("verification", result.log[-1]["reason"])
+        self.assertIn("身份核验", result.summary)
+        self.assertIn("未输入", result.summary)
 
     def test_long_hold_waits_then_reaches_human(self) -> None:
         result = run_tree("hold_long.json")

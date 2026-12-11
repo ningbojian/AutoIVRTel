@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import os
 import unittest
+from unittest.mock import patch
 
-from agent.llm import extract_json, parse_action
+from agent.llm import LLMConfig, extract_json, parse_action
 from agent.policy import LLMPolicy, RuleBasedPolicy
 from agent.types import Action, ActionType, Event, EventType
 
@@ -84,6 +86,17 @@ class LLMPolicyTests(unittest.TestCase):
 
 
 class ParsingTests(unittest.TestCase):
+    def test_config_defaults_to_zhipu(self) -> None:
+        with patch.dict(os.environ, {"LLM_API_KEY": "test-key"}, clear=True):
+            config = LLMConfig.from_env()
+        self.assertEqual(config.base_url, "https://open.bigmodel.cn/api/paas/v4")
+        self.assertEqual(config.model, "glm-4.7-flash")
+
+    def test_config_requires_key(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(RuntimeError):
+                LLMConfig.from_env()
+
     def test_extract_json_fenced(self) -> None:
         payload = extract_json('```json\n{"action":"dtmf","value":"0"}\n```')
         self.assertEqual(payload["action"], "dtmf")

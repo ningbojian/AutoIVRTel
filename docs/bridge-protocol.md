@@ -32,8 +32,19 @@ curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
     "text": "查询请按1，转人工请按0",
     "meta": {"options": [{"digit": "0", "label": "转人工"}]}
   }'
-# 200 {"action":{"type":"dtmf","value":"0","reason":"human option: 转人工"},
-#      "done":false,"summary":null}
+# 200
+# {
+#   "action": {"type": "dtmf", "value": "0", "reason": "human option: 转人工"},
+#   "done": false,
+#   "progress": {
+#     "step": 1,
+#     "outcome": "incomplete",
+#     "summary": "正在按键导航（按 0）（第 1 步）",
+#     "last_event": {"type": "prompt", "text": "查询请按1，转人工请按0"},
+#     "last_action": {"type": "dtmf", "value": "0", "reason": "human option: 转人工"}
+#   },
+#   "summary": null
+# }
 ```
 
 ## 事件
@@ -50,6 +61,36 @@ curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
 | `call_ended` | — | 通话结束 |
 
 `meta.options` 形如 `[{"digit":"1","label":"查询"}]`。`meta.voice=true` 表示支持语音菜单；`meta.verification=true` 表示身份核验，策略会立即交接。
+
+## 进度与摘要
+
+每次推送事件都会返回 `progress`，用于执行端实时展示（状态条、通知、日志）：
+
+| 字段 | 说明 |
+|---|---|
+| `step` | 当前是第几步决策 |
+| `outcome` | `human` / `verification_handoff` / `ended` / `max_steps` / `incomplete`（进行中） |
+| `summary` | 一句中文进度，例如“正在按键导航（按 0）（第 1 步）”“正在排队：您前面还有3位客户” |
+| `last_event` | 最近一个事件 `{type, text}` |
+| `last_action` | 最近一个动作 `{type, value, reason}` |
+
+会话完成（`done=true`）时，响应里的 `summary` 是会话摘要对象，包含 `summary` 文本，例如：
+
+```json
+{
+  "done": true,
+  "summary": {
+    "call_id": "...",
+    "goal": "转人工",
+    "steps": 7,
+    "outcome": "human",
+    "reached_human": true,
+    "summary": "已到达真人客服，请接管。对方说：您好，很高兴为您服务。（第 7 步，约 20 秒）"
+  }
+}
+```
+
+`GET /calls/{id}` 也返回同样的摘要对象。执行端应在收到 `handoff` 时用 `summary` 弹全屏通知，让用户知道进行到哪一步、对方最后说了什么。
 
 ## 动作
 

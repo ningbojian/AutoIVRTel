@@ -54,6 +54,7 @@ class BridgeSession:
                 "reason": action.reason,
             },
             "done": self.done,
+            "progress": self.session.progress(),
             "summary": None,
         }
         if self.done:
@@ -68,6 +69,7 @@ class BridgeSession:
             "steps": result.steps,
             "outcome": result.outcome,
             "reached_human": result.reached_human,
+            "summary": result.summary,
         }
 
 

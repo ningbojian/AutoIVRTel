@@ -1,0 +1,50 @@
+{
+  "name": "运营商热线（首发场景）",
+  "start": "welcome",
+  "human_fallback": "transfer",
+  "nodes": {
+    "welcome": {
+      "type": "menu",
+      "prompt": "欢迎致电示例运营商，话费流量查询请按1，宽带业务请按2，转人工请按0",
+      "options": [
+        { "digit": "1", "label": "话费流量查询", "next": "balance" },
+        { "digit": "2", "label": "宽带业务", "next": "broadband" },
+        { "digit": "0", "label": "转人工", "next": "transfer" }
+      ]
+    },
+    "balance": {
+      "type": "menu",
+      "prompt": "话费流量查询请按1，转人工请按0",
+      "options": [
+        { "digit": "1", "label": "查询结果", "next": "end" },
+        { "digit": "0", "label": "转人工", "next": "transfer" }
+      ]
+    },
+    "broadband": {
+      "type": "menu",
+      "prompt": "宽带业务请按1，转人工请按0",
+      "options": [
+        { "digit": "1", "label": "宽带办理", "next": "end" },
+        { "digit": "0", "label": "转人工", "next": "transfer" }
+      ]
+    },
+    "end": {
+      "type": "end",
+      "prompt": "查询结果已发送，感谢来电"
+    },
+    "transfer": {
+      "type": "hold",
+      "music_ticks": 4,
+      "next": "queue"
+    },
+    "queue": {
+      "type": "queue",
+      "prompt": "您前面还有3位客户，请稍候",
+      "next": "human"
+    },
+    "human": {
+      "type": "human",
+      "prompt": "您好，很高兴为您服务"
+    }
+  }
+}

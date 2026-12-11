@@ -14,6 +14,7 @@ class SessionResult:
     log: list[dict] = field(default_factory=list)
     outcome: str = "unknown"
     elapsed_s: float = 0.0
+    summary: str = ""
 
 
 class Session:
@@ -84,10 +85,79 @@ class Session:
             outcome = "max_steps"
         else:
             outcome = "incomplete"
+        elapsed_s = float(getattr(self.transport, "elapsed_s", 0.0))
         return SessionResult(
             reached_human=reached,
             steps=steps,
             log=list(self.log),
             outcome=outcome,
-            elapsed_s=float(getattr(self.transport, "elapsed_s", 0.0)),
+            elapsed_s=elapsed_s,
+            summary=self._summary_text(outcome, steps, elapsed_s),
         )
+
+    def progress(self) -> dict:
+        """A UI-friendly snapshot of where the call is right now."""
+        result = self.result()
+        last_event = self.history[-1] if self.history else None
+        last_record = self.log[-1] if self.log else None
+        return {
+            "step": len(self.log),
+            "outcome": result.outcome,
+            "summary": result.summary,
+            "last_event": (
+                {"type": last_event.type.value, "text": last_event.text}
+                if last_event
+                else None
+            ),
+            "last_action": (
+                {
+                    "type": last_record["action_type"],
+                    "value": last_record["action_value"],
+                    "reason": last_record["reason"],
+                }
+                if last_record
+                else None
+            ),
+        }
+
+    def _summary_text(self, outcome: str, steps: int, elapsed_s: float) -> str:
+        suffix = f"（第 {steps} 步"
+        if elapsed_s:
+            suffix += f"，约 {elapsed_s:.0f} 秒"
+        suffix += "）"
+
+        if outcome == "human":
+            human_text = next(
+                (
+                    event.text
+                    for event in reversed(self.history)
+                    if event.type is EventType.HUMAN
+                ),
+                "",
+            )
+            detail = f"对方说：{human_text[:40]}。" if human_text else ""
+            return f"已到达真人客服，请接管。{detail}{suffix}"
+        if outcome == "verification_handoff":
+            return f"遇到身份核验，已停止自动操作，未输入任何信息，请接管。{suffix}"
+        if outcome == "ended":
+            return f"通话已结束。{suffix}"
+        if outcome == "max_steps":
+            return f"已达到步数上限，已停止自动操作。{suffix}"
+        if not self.log:
+            return "等待接通。"
+
+        last = self.log[-1]
+        action = last["action_type"]
+        if action == "wait":
+            if last["event_type"] == "queue":
+                return f"正在排队：{last['event_text'][:40]}{suffix}"
+            if last["event_type"] == "hold_music":
+                return f"正在等待接通人工客服{suffix}"
+            return f"正在等待{suffix}"
+        if action == "dtmf":
+            return f"正在按键导航（按 {last['action_value']}）{suffix}"
+        if action == "speak":
+            return f"正在语音导航（说“{last['action_value']}”）{suffix}"
+        if action == "request_human":
+            return f"正在请求转人工{suffix}"
+        return f"进行中{suffix}"

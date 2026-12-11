@@ -19,6 +19,7 @@ class BridgeSessionTests(unittest.TestCase):
         self.assertEqual(response["action"]["type"], "dtmf")
         self.assertEqual(response["action"]["value"], "0")
         self.assertFalse(response["done"])
+        self.assertIn("按键导航", response["progress"]["summary"])
 
     def test_human_event_hands_off(self) -> None:
         bridge = BridgeSession()
@@ -26,6 +27,7 @@ class BridgeSessionTests(unittest.TestCase):
         self.assertEqual(response["action"]["type"], "handoff")
         self.assertTrue(response["done"])
         self.assertEqual(response["summary"]["outcome"], "human")
+        self.assertIn("已到达真人客服", response["summary"]["summary"])
 
     def test_verification_hands_off(self) -> None:
         bridge = BridgeSession()
@@ -38,6 +40,7 @@ class BridgeSessionTests(unittest.TestCase):
         )
         self.assertEqual(response["action"]["type"], "handoff")
         self.assertEqual(response["summary"]["outcome"], "verification_handoff")
+        self.assertIn("身份核验", response["summary"]["summary"])
 
     def test_unknown_event_rejected(self) -> None:
         with self.assertRaises(ValueError):
