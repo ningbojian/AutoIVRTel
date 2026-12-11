@@ -1,6 +1,6 @@
 # 验收记录 — 2026-12-12（已按你的回答更新）
 
-> 10 分钟版：先跑第八节命令，再看第二、三、四、五节。问题已全部确认：Q3 独立仓库、Q6 **端侧 sherpa-onnx + 系统 TTS**、Q8 iOS 本阶段延期。2026-12-12 新增**目标泛化**：转人工 / 查话费 / 查流量 / 查套餐 / 查账单。
+> 10 分钟版：先跑第八节命令，再看第二、三、四、五节。问题已全部确认：Q3 独立仓库、Q6 **端侧 sherpa-onnx + 系统 TTS**、Q8 iOS 本阶段延期。2026-12-12 新增**目标泛化**（转人工 / 查话费 / 查流量 / 查套餐 / 查账单）和**有序目标链**（如“查话费 → 转人工”）。
 
 ## 一、这次完成了什么
 
@@ -8,6 +8,7 @@
 |---|---|---|
 | 决策核心（事件/动作/会话/结果分类） | 完成，支持 `handoff` / `query` 目标 | 单测 |
 | 目标泛化（查询结果 `report` + `goal_reached`） | 完成 | 话费/流量/套餐/账单场景 |
+| 有序目标链（查话费 → 转人工 / 查话费 → 查流量） | 完成 | 单测 + 目标链评估 |
 | 规则策略（目标优先/人工/循环保护/语音菜单） | 完成 | 6 棵示例树 |
 | LLM 策略（OpenAI 兼容 + JSON 校验 + 失败回退 + 重复保护） | 完成，已用真实 key 验证 | Fake client 单测；真实运营商/语音/银行场景 |
 | 身份核验强制交接 | 完成 | `identity_check` 场景 |
@@ -16,16 +17,17 @@
 | 评估器（目标达成率/到达率/步数/时长） | 完成 | `python -m agent.evaluate` |
 | 执行端 HTTP bridge + 协议 | 完成 | BridgeSession 单测 + 实际 HTTP 请求 |
 | 示例 IVR 树 6 棵（默认运营商） | 完成 | 全部跑通 |
-| 测试 | 46 个，全部离线通过 | `python -m unittest discover -s tests -v` |
+| 测试 | 61 个，全部离线通过 | `python -m unittest discover -s tests -v` |
 | Android 执行端 | **未实现，只有方案** | `docs/android-executor.md` |
 | iOS | **端侧不可行；云端模式已写方案** | README / docs |
 
 当前评估结果：
 
 ```
-规则策略（转人工）：到达真人 5/6，平均步数 5.8，平均模拟时长 15.5s
+规则策略（转人工）：到达真人 5/6，平均步数 5.8，平均模拟时长 15.6s
 LLM 策略（真实 key，自动回退 glm-4.5-flash/glm-4-flash-250414）：到达真人 5/6，平均步数 6.0，平均模拟时长 15.8s
 规则策略（查话费）：目标达成 3/6（到达真人 2/6），平均步数 4.0，平均模拟时长 12.3s
+规则策略（查话费 → 转人工）：全部目标达成 3/6（到达真人 5/6），平均步数 7.0，平均模拟时长 20.2s
 ```
 
 `identity_check` 不是失败：它在要求输入身份证号前安全交接，结果分类为 `verification_handoff`。查询目标在无查询能力的树上会安全转人工，并标记 `goal_reached=false`。
@@ -57,6 +59,39 @@ python -m agent --tree agent/trees/voice_carrier.json --goal 查流量
 ```
 
 目标类型默认按文本推断（`查/查询/余额/流量/套餐/账单` → query；`人工/客服` → handoff；`办理/取消/修改/投诉` → handoff），也可用 `--goal-kind handoff|query` 或 bridge 的 `goal_kind` 强制指定。
+
+### 目标链（2026-12-12）
+
+一个目标完成后不再直接结束，而是按顺序继续：
+
+```
+查话费 → 转人工
+  │
+  ├─ 查到余额 → report，记录结果，切换到“转人工”
+  │     └─ 后续菜单有 0/人工 → 继续导航 → 真人 → handoff
+  └─ 查不到/没有查询入口 → 转人工，查询标记 unresolved
+```
+
+规则：
+
+- `--goal 查话费 --goal 转人工`、`--goal "查话费 → 转人工"` 或 bridge `{"goals":["查话费","转人工"]}`。
+- 每个目标有 `pending / reached / unresolved` 三种状态，最终 `goals` 数组逐项返回。
+- 全部完成才 `goal_reached=true`；部分完成是 `partial`，摘要会明确说哪项没拿到，不假装成功。
+- 查询后 IVR 直接挂断、没有返回菜单时，后续目标标记 `unresolved`，带回已查到的结果。
+- 人工目标只能放最后；身份核验仍立即交接，所有未完成目标标记 `unresolved`。
+
+实测：
+
+```
+python -m agent --goal 查话费 --goal 转人工
+...
+已完成全部目标：「查话费」您当前话费余额为 58.30 元，本月已产生话费 21.70 元；已到达真人客服，请接管。（第 10 步，约 34 秒）
+goal status: 查话费=reached, 转人工=reached
+
+python -m agent --tree agent/trees/hold_long.json --goal 查话费 --goal 转人工
+「查话费」未获取到结果；已到达真人客服，请接管并向客服说明。（第 8 步，约 21 秒）
+goal status: 查话费=unresolved, 转人工=reached
+```
 
 ## 二、你的回答与落地
 
@@ -192,7 +227,7 @@ iOS App ──WebRTC/SIP──► 云端网关 ──PSTN──► 商家 IVR
 - **D2** LLM 只处理菜单事件；等待、核验、真人、挂断走确定性规则。
 - **D3** 默认规则策略；`--policy llm` 才启用 LLM。
 - **D4** 身份核验立即交接，绝不输入凭证。
-- **D5** 结果分类：`goal_reached` / `human` / `verification_handoff` / `ended` / `max_steps` / `incomplete`。
+- **D5** 结果分类：`goal_reached` / `human` / `partial` / `verification_handoff` / `ended` / `max_steps` / `incomplete`。
 - **D6** 模拟时长是估算（播报 0.8+0.12×字数 秒，等待 3s/tick，排队 3s）。
 - **D7** 执行端用 HTTP 文本 bridge，不做音频流。
 - **D8** bridge 默认只绑 127.0.0.1、无鉴权。
@@ -209,6 +244,8 @@ iOS App ──WebRTC/SIP──► 云端网关 ──PSTN──► 商家 IVR
 - **D19** 目标模型升级为 `CallGoal`：`handoff`（转人工）和 `query`（查话费/流量/套餐/账单等）；默认按目标文本推断，可用 `--goal-kind` / `goal_kind` 强制覆盖。
 - **D20** 新增 `report` 动作表示“已拿到查询结果”；结果分类增加 `goal_reached`，CLI 以 `goal_reached` 作为退出码 0 的标准，不再只看是否到达真人。
 - **D21** 查询目标优先自助入口；没有查询信号时按菜单顺序探索；始终找不到结果则兜底转人工并标记 `goal_reached=false`，不假装完成。
+- **D22** 支持有序目标链（建议 1–3 项，人工放最后）：查询 `report` 后切换到下一目标；每项记录 `pending/reached/unresolved`；全部完成才 `goal_reached=true`，部分完成返回 `partial` 并如实说明；结果增补了模拟树的“查询后菜单”，用于演示继续导航。
+- **D23** LLM 只能选菜单动作（`dtmf` / `speak` / `request_human` / `wait`）；`report` / `handoff` / `end_call` 由确定性规则产生。handoff 目标下如果菜单直接提供人工入口，LLM 选无关选项会被规则纠正。
 
 ## 七、已知问题/限制
 
@@ -231,15 +268,16 @@ iOS App ──WebRTC/SIP──► 云端网关 ──PSTN──► 商家 IVR
 - **I17** 端侧 ASR 会把 sherpa-onnx 运行时和中文模型打进 APK 或首次下载，包体/内存/电量/低端机延迟需实测；8kHz 通话音频和免提回声会影响准确率，需 V0/V1 真机采集验证。
 - **I18** 目标类型自动推断是启发式：`查/余额/流量/套餐/账单` → query，`办理/取消/修改/投诉` → handoff；歧义目标请用 `--goal-kind` 或 bridge 的 `goal_kind` 显式指定。
 - **I19** 查询答案目前由执行端识别后通过 `meta.goal_reached` / `meta.answer` 传入；模拟器用 `result` 节点演示。真实 ASR 的答案抽取（余额/流量/套餐 + 数字单位）尚未实现。
-- **I20** 一次通话只支持一个目标；“先查话费，再转人工”这类多目标编排尚未实现，需要后续加 goal chain。
-- **I21** Android 执行端还没有处理 `report` 的结果通知/朗读/挂断，当前只有 bridge 协议与 Python 侧逻辑。
+- **I20** 目标链是顺序执行，依赖查询结果后 IVR 仍提供继续菜单/人工入口；如果查询后直接挂断，后续目标会标记 `unresolved`。暂不支持条件目标（如“余额低于 50 才转人工”）、并行目标或链中多个 handoff。
+- **I21** Android 执行端还没有处理 `report` 的结果通知/朗读/继续监听，当前只有 bridge 协议与 Python 侧逻辑。
+- **I22** 目标链目前在模拟树里验证（`carrier`/`bank`/`voice_carrier` 增加了查询后菜单）；真实热线是否有“查询后返回主菜单/转人工”的入口、以及 DTMF 是否仍有效，需要真实采集验证。
 
 ## 八、验收命令（约 10 分钟）
 
 ```bash
 cd C:/Users/Lenovo/Desktop/job/repos/AutoIVRTel
 
-# 1) 46 个离线测试
+# 1) 61 个离线测试
 python -m unittest discover -s tests -v
 
 # 2) 默认运营商场景：到达真人 + 摘要
@@ -250,20 +288,26 @@ python -m agent --goal 查话费
 python -m agent --goal 查流量
 python -m agent --goal 查套餐
 
-# 4) 银行账单查询
+# 4) 目标链：先查话费，再转人工
+python -m agent --goal 查话费 --goal 转人工
+python -m agent --goal "查话费 → 查流量 → 转人工"
+python -m agent --tree agent/trees/hold_long.json --goal 查话费 --goal 转人工
+
+# 5) 银行账单查询
 python -m agent --tree agent/trees/bank.json --goal 查账单
 
-# 5) 核验场景：应在输入身份证前交接
+# 6) 核验场景：应在输入身份证前交接
 python -m agent --tree agent/trees/identity_check.json
 
-# 6) 全场景评估：转人工 + 查询目标
+# 7) 全场景评估：转人工 + 查询目标 + 目标链
 python -m agent.evaluate
 python -m agent.evaluate --goal 查话费
+python -m agent.evaluate --goal 查话费 --goal 转人工
 
-# 7) bridge（另开一个终端）
+# 8) bridge（另开一个终端）
 python -m agent.bridge --port 8765
 curl -s http://127.0.0.1:8765/health
-curl -s -X POST http://127.0.0.1:8765/calls -H 'Content-Type: application/json' -d '{"goal":"查话费","goal_kind":"query"}'
+curl -s -X POST http://127.0.0.1:8765/calls -H 'Content-Type: application/json' -d '{"goals":["查话费","转人工"]}'
 # 用返回的 call_id 推事件，观察 progress.summary
 curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
   -H 'Content-Type: application/json' \
@@ -280,8 +324,10 @@ export LLM_MODEL=glm-4.7-flash
 # export LLM_MODEL=glm-4.5-flash
 python -m agent --policy llm
 python -m agent --goal 查话费 --policy llm
+python -m agent --goal 查话费 --goal 转人工 --policy llm
 python -m agent.evaluate --policy llm
 python -m agent.evaluate --goal 查话费 --policy llm
+python -m agent.evaluate --goal 查话费 --goal 转人工 --policy llm
 ```
 
 ## 九、如果只做三件事（我的优先级）
@@ -292,7 +338,7 @@ python -m agent.evaluate --goal 查话费 --policy llm
 
 ## 十、本次明确没做
 
-Android 执行端代码、真实热线、音频级状态检测、sherpa-onnx 真机集成、真实 ASR 答案抽取、多目标编排（先查询再转人工）、Android `report` 处理、iOS 云端模式（延期）、公网部署、App 备案/上架、商标查询。
+Android 执行端代码、真实热线、音频级状态检测、sherpa-onnx 真机集成、真实 ASR 答案抽取、条件目标（余额低于阈值才转人工）、Android `report` 处理、iOS 云端模式（延期）、公网部署、App 备案/上架、商标查询。
 
 ## 参考
 

@@ -9,13 +9,16 @@ from pathlib import Path
 from .policy import RuleBasedPolicy
 from .session import Session
 from .simulator import SimulatorTransport
+from .types import CallGoal, build_goals
 
 TREES_DIR = Path(__file__).resolve().parent / "trees"
 
 
-def evaluate_tree(path: Path, policy_factory) -> dict:
+def evaluate_tree(path: Path, policy_factory, goals: list[CallGoal]) -> dict:
     tree = json.loads(path.read_text(encoding="utf-8"))
-    session = Session(SimulatorTransport(tree), policy_factory(), max_steps=60)
+    session = Session(
+        SimulatorTransport(tree), policy_factory(), max_steps=60, goal=goals
+    )
     result = session.run()
     reasons = [
         record["reason"]
@@ -27,8 +30,10 @@ def evaluate_tree(path: Path, policy_factory) -> dict:
         "name": tree.get("name", path.stem),
         "goal": result.goal,
         "goal_reached": result.goal_reached,
+        "goals": result.goals,
         "result_text": result.result_text,
         "outcome": result.outcome,
+        "reached_human": result.reached_human,
         "steps": result.steps,
         "elapsed_s": round(result.elapsed_s, 1),
         "reasons": reasons,
@@ -36,19 +41,31 @@ def evaluate_tree(path: Path, policy_factory) -> dict:
 
 
 def render_markdown(rows: list[dict]) -> str:
-    lines = [
-        "| IVR 树 | 目标 | 结果 | 目标达成 | 步数 | 模拟时长(s) | 关键动作 |",
-        "|---|---|---|---|---|---|---|",
-    ]
+    has_chain = any(len(row.get("goals", [])) > 1 for row in rows)
+    header = "| IVR 树 | 目标 |"
+    divider = "|---|---|"
+    if has_chain:
+        header += " 目标状态 |"
+        divider += "---|"
+    header += " 结果 | 目标达成 | 步数 | 模拟时长(s) | 关键动作 |"
+    divider += "---|---|---|---|---|"
+    lines = [header, divider]
     for row in rows:
-        note = "; ".join(list(dict.fromkeys(row["reasons"]))[:2])
         reached = "是" if row["goal_reached"] else "否"
+        note = "; ".join(list(dict.fromkeys(row["reasons"]))[:2])
+        status = ""
+        if has_chain:
+            status = "；".join(
+                f'{goal["description"]}={goal["status"]}'
+                for goal in row.get("goals", [])
+            )
+            status = f" {status} |"
         lines.append(
-            f'| {row["tree"]} | {row["goal"]} | {row["outcome"]} | {reached} | '
-            f'{row["steps"]} | {row["elapsed_s"]:.1f} | {note} |'
+            f'| {row["tree"]} | {row["goal"]} |{status} {row["outcome"]} | '
+            f'{reached} | {row["steps"]} | {row["elapsed_s"]:.1f} | {note} |'
         )
     reached = sum(1 for row in rows if row["goal_reached"])
-    human = sum(1 for row in rows if row["outcome"] == "human")
+    human = sum(1 for row in rows if row.get("reached_human"))
     total = len(rows) or 1
     lines.append("")
     lines.append(
@@ -71,16 +88,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--policy", choices=["rule", "llm"], default="rule", help="decision policy"
     )
-    parser.add_argument("--goal", default="转人工", help="call goal")
+    parser.add_argument(
+        "--goal",
+        action="append",
+        help="call goal; repeat or use '→' for a chain",
+    )
     parser.add_argument(
         "--goal-kind",
         choices=["auto", "handoff", "query"],
         default="auto",
-        help="goal type; auto infers from --goal",
+        help="goal type; auto infers from text (single goal only)",
     )
     parser.add_argument("--out", type=Path, help="write a markdown report")
     parser.add_argument("--json", action="store_true", help="print JSON instead of a table")
     args = parser.parse_args(argv)
+
+    try:
+        goals = build_goals(args.goal or ["转人工"], args.goal_kind)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     if args.policy == "llm":
         try:
@@ -89,14 +115,16 @@ def main(argv: list[str] | None = None) -> int:
 
             client = OpenAICompatibleClient.from_env()
             factory = lambda: LLMPolicy(  # noqa: E731
-                client, goal=args.goal, goal_kind=args.goal_kind
+                client,
+                goal=goals[0].description,
+                goal_kind=goals[0].kind,
             )
         except RuntimeError as exc:
             print(f"配置错误: {exc}", file=sys.stderr)
             return 2
     else:
         factory = lambda: RuleBasedPolicy(  # noqa: E731
-            goal=args.goal, goal_kind=args.goal_kind
+            goal=goals[0].description, goal_kind=goals[0].kind
         )
 
     paths = sorted(TREES_DIR.glob("*.json"))
@@ -104,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"没有找到 IVR 树: {TREES_DIR}", file=sys.stderr)
         return 2
 
-    rows = [evaluate_tree(path, factory) for path in paths]
+    rows = [evaluate_tree(path, factory, goals) for path in paths]
 
     if args.json:
         print(json.dumps(rows, ensure_ascii=False, indent=2))

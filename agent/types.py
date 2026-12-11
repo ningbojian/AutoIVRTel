@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Sequence
 
 
 class EventType(str, Enum):
@@ -142,3 +143,38 @@ class Action:
     type: ActionType
     value: str = ""
     reason: str = ""
+
+
+GOAL_SEPARATORS = ("→", "->", "=>", "然后", "再", ",", "，", ";", "；")
+
+
+def split_goal_texts(text: str) -> list[str]:
+    """Split a chain like ``"查话费 → 转人工"`` into ordered goal texts."""
+    parts = [str(text or "")]
+    for separator in GOAL_SEPARATORS:
+        parts = [piece for part in parts for piece in part.split(separator)]
+    return [piece.strip() for piece in parts if piece.strip()]
+
+
+def build_goals(
+    texts: Sequence[str] | str, kind: GoalKind | str | None = None
+) -> list[CallGoal]:
+    """Build an ordered goal list; ``kind`` may only override a single goal."""
+    raw = [texts] if isinstance(texts, str) else list(texts)
+    expanded = [
+        piece for text in raw for piece in (split_goal_texts(text) or [str(text)])
+    ]
+    if not expanded:
+        expanded = ["转人工"]
+    if kind and str(kind) != "auto" and len(expanded) > 1:
+        raise ValueError("goal kind override only supports a single goal")
+    goals = [
+        CallGoal.from_text(text, kind if index == 0 else None)
+        for index, text in enumerate(expanded)
+    ]
+    handoff_indexes = [
+        index for index, goal in enumerate(goals) if goal.kind is GoalKind.HANDOFF
+    ]
+    if handoff_indexes and handoff_indexes != [len(goals) - 1]:
+        raise ValueError("handoff goal must be last in a chain")
+    return goals

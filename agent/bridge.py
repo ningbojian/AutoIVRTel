@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .policy import RuleBasedPolicy
 from .session import Session
-from .types import CallGoal, Event, EventType
+from .types import Event, EventType, build_goals
 
 
 def event_from_payload(payload: dict) -> Event:
@@ -35,17 +35,23 @@ class BridgeSession:
     """One live call: policy state, event history and decision log."""
 
     def __init__(
-        self, goal: str = "转人工", policy=None, goal_kind: str | None = None
+        self,
+        goal: str = "转人工",
+        policy=None,
+        goal_kind: str | None = None,
+        goals: list[str] | str | None = None,
     ) -> None:
         self.call_id = uuid.uuid4().hex
-        self.goal_spec = CallGoal.from_text(goal, goal_kind)
-        self.goal = self.goal_spec.description
-        self.goal_kind = self.goal_spec.kind.value
+        self.goal_specs = build_goals(goals if goals is not None else goal, goal_kind)
+        self.goal = " → ".join(spec.description for spec in self.goal_specs)
+        kinds = {spec.kind.value for spec in self.goal_specs}
+        self.goal_kind = kinds.pop() if len(kinds) == 1 else "mixed"
+        first = self.goal_specs[0]
         self.session = Session(
             transport=None,
             policy=policy
-            or RuleBasedPolicy(goal=goal, goal_kind=goal_kind),
-            goal=self.goal_spec,
+            or RuleBasedPolicy(goal=first.description, goal_kind=first.kind),
+            goal=self.goal_specs,
         )
         self.done = False
 
@@ -54,8 +60,7 @@ class BridgeSession:
             raise ValueError("call already finished")
         event = event_from_payload(payload)
         action = self.session.step(event)
-        if action.type.value in ("handoff", "report", "end_call"):
-            self.done = True
+        self.done = self.session.finished
         response = {
             "action": {
                 "type": action.type.value,
@@ -77,6 +82,7 @@ class BridgeSession:
             "goal": self.goal,
             "goal_kind": self.goal_kind,
             "goal_reached": result.goal_reached,
+            "goals": result.goals,
             "result": result.result_text or None,
             "steps": result.steps,
             "outcome": result.outcome,
@@ -107,7 +113,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         if length <= 0:
             return {}
-        return json.loads(self.rfile.read(length).decode("utf-8"))
+        try:
+            body = self.rfile.read(length).decode("utf-8")
+        except UnicodeDecodeError:
+            raise json.JSONDecodeError("body must be UTF-8", "", 0) from None
+        return json.loads(body)
 
     def do_GET(self) -> None:  # noqa: N802
         if self.path == "/health":
@@ -131,12 +141,27 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
         if self.path == "/calls":
             goal = str(payload.get("goal") or "转人工")
+            goals_payload = payload.get("goals")
             goal_kind = payload.get("goal_kind")
+            if goals_payload is not None and not isinstance(
+                goals_payload, (list, tuple, str)
+            ):
+                self._send(400, {"error": "goals must be a list or string"})
+                return
+            try:
+                specs = build_goals(
+                    goals_payload if goals_payload is not None else goal, goal_kind
+                )
+            except ValueError as exc:
+                self._send(400, {"error": str(exc)})
+                return
+            first = specs[0]
             try:
                 bridge = BridgeSession(
                     goal=goal,
+                    goals=goals_payload,
                     goal_kind=goal_kind,
-                    policy=self.policy_factory(goal, goal_kind),
+                    policy=self.policy_factory(first.description, first.kind),
                 )
             except ValueError as exc:
                 self._send(400, {"error": str(exc)})
@@ -148,6 +173,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     "call_id": bridge.call_id,
                     "goal": bridge.goal,
                     "goal_kind": bridge.goal_kind,
+                    "goals": [spec.description for spec in bridge.goal_specs],
                 },
             )
             return

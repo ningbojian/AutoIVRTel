@@ -76,8 +76,9 @@ class SimulatorTransport:
             return self._emit(Event(EventType.QUEUE, node.get("prompt", "")), QUEUE_SECONDS)
 
         if kind == "result":
-            self.done = True
             self.reached_goal = True
+            if not node.get("next"):
+                self.done = True
             text = node.get("prompt", "")
             return self._emit(
                 Event(
@@ -128,8 +129,11 @@ class SimulatorTransport:
             self.done = True
 
         if action.type is ActionType.REPORT:
-            self.done = True
             self.reached_goal = True
+            if node.get("next"):
+                self.current = node["next"]
+            else:
+                self.done = True
 
         if action.type is ActionType.END_CALL:
             self.done = True

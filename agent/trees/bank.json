@@ -31,7 +31,21 @@
     },
     "bill_result": {
       "type": "result",
-      "prompt": "您本期信用卡账单为 3,280.50 元，最低还款额为 328.05 元。"
+      "prompt": "您本期信用卡账单为 3,280.50 元，最低还款额为 328.05 元。",
+      "next": "after_bill"
+    },
+    "after_bill": {
+      "type": "menu",
+      "prompt": "账单查询请按1，转人工请按0，结束请按9",
+      "options": [
+        { "digit": "1", "label": "账单查询", "next": "bill_result" },
+        { "digit": "0", "label": "转人工", "next": "transfer" },
+        { "digit": "9", "label": "结束", "next": "end" }
+      ]
+    },
+    "end": {
+      "type": "end",
+      "prompt": "感谢来电"
     },
     "corporate": {
       "type": "menu",

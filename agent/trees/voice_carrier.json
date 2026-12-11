@@ -19,15 +19,32 @@
     },
     "balance_result": {
       "type": "result",
-      "prompt": "您当前话费余额为 58.30 元。"
+      "prompt": "您当前话费余额为 58.30 元。",
+      "next": "after_result"
     },
     "data_result": {
       "type": "result",
-      "prompt": "您本月已使用流量 12.6GB，剩余流量 7.4GB。"
+      "prompt": "您本月已使用流量 12.6GB，剩余流量 7.4GB。",
+      "next": "after_result"
     },
     "plan_result": {
       "type": "result",
-      "prompt": "您当前套餐为畅享 59 元套餐，包含 20GB 流量和 300 分钟通话。"
+      "prompt": "您当前套餐为畅享 59 元套餐，包含 20GB 流量和 300 分钟通话。",
+      "next": "after_result"
+    },
+    "after_result": {
+      "type": "menu",
+      "voice": true,
+      "prompt": "继续查询请直接说出业务，转人工请按0",
+      "options": [
+        { "digit": "0", "label": "转人工", "next": "transfer" }
+      ],
+      "voice_options": [
+        { "keywords": ["转人工", "人工", "客服"], "next": "transfer" },
+        { "keywords": ["流量", "上网"], "next": "data_result" },
+        { "keywords": ["话费", "余额"], "next": "balance_result" },
+        { "keywords": ["套餐", "资费"], "next": "plan_result" }
+      ]
     },
     "transfer": { "type": "hold", "music_ticks": 2, "next": "queue" },
     "hold": { "type": "hold", "music_ticks": 2, "next": "queue" },

@@ -18,7 +18,16 @@ from agent.llm import (
     parse_action,
 )
 from agent.policy import LLMPolicy, RuleBasedPolicy, goal_action
-from agent.types import Action, ActionType, CallGoal, Event, EventType, GoalKind
+from agent.types import (
+    Action,
+    ActionType,
+    CallGoal,
+    Event,
+    EventType,
+    GoalKind,
+    build_goals,
+    split_goal_texts,
+)
 
 
 class FakeResponse:
@@ -71,6 +80,20 @@ class GoalTests(unittest.TestCase):
         self.assertIn("积分", points.keywords)
         self.assertEqual(CallGoal.from_text("办理套餐").kind, GoalKind.HANDOFF)
 
+    def test_build_goals_splits_chain(self) -> None:
+        self.assertEqual(
+            split_goal_texts("查话费 → 转人工"), ["查话费", "转人工"]
+        )
+        self.assertEqual(
+            split_goal_texts("查话费再查流量"), ["查话费", "查流量"]
+        )
+        goals = build_goals(["查话费", "转人工"])
+        self.assertEqual([goal.kind for goal in goals], [GoalKind.QUERY, GoalKind.HANDOFF])
+        with self.assertRaises(ValueError):
+            build_goals("查话费 → 转人工", "query")
+        with self.assertRaises(ValueError):
+            build_goals(["转人工", "查话费"])
+
     def test_query_goal_prefers_self_service_over_human(self) -> None:
         policy = RuleBasedPolicy(goal="查话费")
         event = Event(
@@ -109,6 +132,34 @@ class GoalTests(unittest.TestCase):
             {"verification": True, "goal_reached": True, "answer": "x"},
         )
         self.assertIsNone(goal_action(event, goal))
+
+    def test_handoff_goal_ignores_answer_meta(self) -> None:
+        goal = CallGoal.from_text("转人工")
+        event = Event(
+            EventType.PROMPT,
+            "您当前话费余额为 58.30 元",
+            {"goal_reached": True},
+        )
+        self.assertIsNone(goal_action(event, goal))
+
+    def test_set_goal_switches_active_query(self) -> None:
+        client = FakeClient(action=Action(ActionType.DTMF, "2", "llm"))
+        policy = LLMPolicy(client, goal="查话费")
+        policy.set_goal(CallGoal.from_text("查流量"))
+        event = Event(
+            EventType.PROMPT,
+            "话费查询请按1，流量查询请按2",
+            {
+                "options": [
+                    {"digit": "1", "label": "话费查询"},
+                    {"digit": "2", "label": "流量查询"},
+                ]
+            },
+        )
+        action = policy.decide(event, [])
+        self.assertEqual(action.type, ActionType.DTMF)
+        self.assertEqual(action.value, "2")
+        self.assertEqual(client.calls, 1)
 
     def test_llm_policy_reports_answer_without_llm(self) -> None:
         client = FakeClient(error=AssertionError("LLM must not be called"))
@@ -282,6 +333,40 @@ class LLMPolicyTests(unittest.TestCase):
         action = policy.decide(event, [])
         self.assertEqual(action.type, ActionType.DTMF)
         self.assertEqual(action.value, "0")
+
+    def test_handoff_goal_prefers_direct_human_option(self) -> None:
+        client = FakeClient(action=Action(ActionType.DTMF, "1", "llm"))
+        policy = LLMPolicy(client, goal="转人工")
+        event = Event(
+            EventType.PROMPT,
+            "话费查询请按1，转人工请按0",
+            {
+                "options": [
+                    {"digit": "1", "label": "话费查询"},
+                    {"digit": "0", "label": "转人工"},
+                ]
+            },
+        )
+        action = policy.decide(event, [])
+        self.assertEqual(action.type, ActionType.DTMF)
+        self.assertEqual(action.value, "0")
+
+    def test_llm_cannot_end_or_report_by_itself(self) -> None:
+        event = Event(
+            EventType.PROMPT,
+            "请按1继续",
+            {"options": [{"digit": "1", "label": "继续"}]},
+        )
+        for action_type in (
+            ActionType.REPORT,
+            ActionType.HANDOFF,
+            ActionType.END_CALL,
+        ):
+            client = FakeClient(action=Action(action_type, "x", "llm"))
+            policy = LLMPolicy(client, goal="转人工")
+            action = policy.decide(event, [])
+            self.assertEqual(action.type, ActionType.DTMF)
+            self.assertEqual(action.value, "1")
 
     def test_speak_on_keypad_menu_maps_to_option(self) -> None:
         client = FakeClient(action=Action(ActionType.SPEAK, "转人工", "llm"))

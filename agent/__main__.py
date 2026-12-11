@@ -9,19 +9,22 @@ from pathlib import Path
 from .policy import RuleBasedPolicy
 from .session import Session
 from .simulator import SimulatorTransport
+from .types import CallGoal, build_goals
 
 DEFAULT_TREE = Path(__file__).resolve().parent / "trees" / "carrier.json"
 
 
-def build_policy(policy_name: str, goal: str, goal_kind: str = "auto"):
+def build_policy(policy_name: str, goal: CallGoal):
     if policy_name == "llm":
         from .llm import OpenAICompatibleClient
         from .policy import LLMPolicy
 
         return LLMPolicy(
-            OpenAICompatibleClient.from_env(), goal=goal, goal_kind=goal_kind
+            OpenAICompatibleClient.from_env(),
+            goal=goal.description,
+            goal_kind=goal.kind,
         )
-    return RuleBasedPolicy(goal=goal, goal_kind=goal_kind)
+    return RuleBasedPolicy(goal=goal.description, goal_kind=goal.kind)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -36,14 +39,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tree", type=Path, default=DEFAULT_TREE, help="IVR tree JSON file")
     parser.add_argument(
         "--goal",
-        default="转人工",
-        help="call goal, e.g. 转人工 / 查话费 / 查流量 / 查套餐",
+        action="append",
+        help=(
+            "call goal, e.g. 转人工 / 查话费; repeat for a chain "
+            "(--goal 查话费 --goal 转人工) or use '查话费 → 转人工'"
+        ),
     )
     parser.add_argument(
         "--goal-kind",
         choices=["auto", "handoff", "query"],
         default="auto",
-        help="goal type; auto infers from --goal",
+        help="goal type; auto infers from text (single goal only)",
     )
     parser.add_argument(
         "--policy",
@@ -56,7 +62,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        policy = build_policy(args.policy, args.goal, args.goal_kind)
+        goals = build_goals(args.goal or ["转人工"], args.goal_kind)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    try:
+        policy = build_policy(args.policy, goals[0])
     except RuntimeError as exc:
         print(f"配置错误: {exc}", file=sys.stderr)
         return 2
@@ -66,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
         SimulatorTransport(tree),
         policy,
         max_steps=args.max_steps,
-        goal=policy.goal_spec,
+        goal=goals,
     )
     result = session.run()
 
@@ -79,6 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         payload = {
             "goal": result.goal,
             "goal_reached": result.goal_reached,
+            "goals": result.goals,
             "reached_human": result.reached_human,
             "outcome": result.outcome,
             "result_text": result.result_text,
@@ -96,6 +108,11 @@ def main(argv: list[str] | None = None) -> int:
                 action += f' {record["action_value"]}'
             print(f'[{record["step"]:02d}] {event[:58]:<58} -> {action}  # {record["reason"]}')
         print(f"\n{result.summary}")
+        if len(result.goals) > 1:
+            statuses = ", ".join(
+                f'{goal["description"]}={goal["status"]}' for goal in result.goals
+            )
+            print(f"goal status: {statuses}")
         print(
             f"goal={result.goal} goal_reached={result.goal_reached} "
             f"outcome={result.outcome} reached_human={result.reached_human} "

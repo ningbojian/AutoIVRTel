@@ -8,20 +8,28 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/health` | 健康检查，返回 `{"ok": true, "calls": N}` |
-| POST | `/calls` | 创建通话会话，body `{"goal": "转人工", "goal_kind": "handoff"}` |
+| POST | `/calls` | 创建通话会话，body `{"goal": "转人工", "goal_kind": "handoff"}` 或 `{"goals": ["查话费", "转人工"]}` |
 | POST | `/calls/{id}/events` | 推送一个事件，同步返回一个动作 |
 | GET | `/calls/{id}` | 查询会话摘要 |
 | DELETE | `/calls/{id}` | 结束并删除会话 |
 
-`goal_kind` 可选 `auto` / `handoff` / `query`；不传时按 `goal` 自动推断（查话费/流量/套餐等为 query，其余默认 handoff）。
+`goal_kind` 可选 `auto` / `handoff` / `query`；不传时按 `goal` 自动推断（查话费/流量/套餐等为 query，其余默认 handoff）。`goal_kind` 只用于单目标；目标链用 `goals` 数组按顺序执行，每个目标自动推断，人工目标放最后。
 
 创建会话：
 
 ```bash
+# 单目标
 curl -s -X POST http://127.0.0.1:8765/calls \
   -H 'Content-Type: application/json' \
   -d '{"goal":"查话费","goal_kind":"query"}'
-# 201 {"call_id":"...","goal":"查话费","goal_kind":"query"}
+# 201 {"call_id":"...","goal":"查话费","goal_kind":"query","goals":["查话费"]}
+
+# 目标链
+curl -s -X POST http://127.0.0.1:8765/calls \
+  -H 'Content-Type: application/json' \
+  -d '{"goals":["查话费","转人工"]}'
+# 201 {"call_id":"...","goal":"查话费 → 转人工","goal_kind":"mixed",
+#      "goals":["查话费","转人工"]}
 ```
 
 推送事件：
@@ -44,8 +52,13 @@ curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
 #     "summary": "正在按键导航（按 0）（第 1 步）",
 #     "goal": "转人工",
 #     "goal_kind": "handoff",
+#     "active_goal": "转人工",
+#     "active_goal_kind": "handoff",
 #     "goal_reached": false,
 #     "result": null,
+#     "goals": [
+#       {"description": "转人工", "kind": "handoff", "status": "pending", "result": null}
+#     ],
 #     "last_event": {"type": "prompt", "text": "查询请按1，转人工请按0"},
 #     "last_action": {"type": "dtmf", "value": "0", "reason": "human option: 转人工"}
 #   },
@@ -68,7 +81,7 @@ curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
 
 `meta.options` 形如 `[{"digit":"1","label":"查询"}]`。`meta.voice=true` 表示支持语音菜单；`meta.verification=true` 表示身份核验，策略会立即交接。
 
-查到结果时，执行端把 IVR 的答案放进 `meta.answer`，并置 `meta.goal_reached=true`；策略会返回 `report`，调用结束并带回结果。例如：
+查到结果时，执行端把 IVR 的答案放进 `meta.answer`，并置 `meta.goal_reached=true`；策略会返回 `report`。单目标时通话结束；目标链会继续下一项，执行端不要立即挂断。例如：
 
 ```json
 {
@@ -85,12 +98,15 @@ curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
 | 字段 | 说明 |
 |---|---|
 | `step` | 当前是第几步决策 |
-| `outcome` | `goal_reached` / `human` / `verification_handoff` / `ended` / `max_steps` / `incomplete`（进行中） |
-| `summary` | 一句中文进度，例如“正在按键导航（按 0）（第 1 步）”“正在排队：您前面还有3位客户” |
-| `goal` | 目标描述，例如“查话费” |
-| `goal_kind` | `handoff` / `query` |
-| `goal_reached` | 是否已完成目标 |
-| `result` | 查询结果文本；未完成时为 `null` |
+| `outcome` | `goal_reached` / `human` / `partial` / `verification_handoff` / `ended` / `max_steps` / `incomplete`（进行中） |
+| `summary` | 一句中文进度，例如“正在按键导航（按 0）（第 1 步）”“已完成「查话费」：……；正在继续「转人工」” |
+| `goal` | 完整目标描述，例如“查话费 → 转人工” |
+| `goal_kind` | `handoff` / `query` / `mixed`（目标链类型不同） |
+| `active_goal` | 当前正在执行的目标，例如“转人工” |
+| `active_goal_kind` | 当前目标的类型 `handoff` / `query` |
+| `goal_reached` | 是否全部目标完成 |
+| `result` | 已拿到的查询结果文本（目标链会累积）；未完成时为 `null` |
+| `goals` | 每个目标的 `{description, kind, status, result}`；`status` 为 `pending` / `reached` / `unresolved` |
 | `last_event` | 最近一个事件 `{type, text}` |
 | `last_action` | 最近一个动作 `{type, value, reason}` |
 
@@ -104,6 +120,9 @@ curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
     "goal": "查话费",
     "goal_kind": "query",
     "goal_reached": true,
+    "goals": [
+      {"description": "查话费", "kind": "query", "status": "reached", "result": "您当前话费余额为 58.30 元"}
+    ],
     "result": "您当前话费余额为 58.30 元",
     "steps": 3,
     "outcome": "goal_reached",
@@ -113,9 +132,31 @@ curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
 }
 ```
 
-转人工目标仍返回 `outcome="human"`、`reached_human=true`，`summary` 形如“已到达真人客服，请接管。对方说：您好，很高兴为您服务。（第 7 步，约 20 秒）”。
+单目标转人工仍返回 `outcome="human"`、`reached_human=true`，`summary` 形如“已到达真人客服，请接管。对方说：您好，很高兴为您服务。（第 7 步，约 20 秒）”。
 
-`GET /calls/{id}` 也返回同样的摘要对象。执行端应在收到 `handoff` 时用 `summary` 弹全屏通知，让用户知道进行到哪一步、对方最后说了什么；收到 `report` 时展示查询结果并结束通话。
+目标链全部完成时 `outcome="goal_reached"`，`goals` 每一项都是 `reached`：
+
+```json
+{
+  "done": true,
+  "summary": {
+    "goal": "查话费 → 转人工",
+    "goal_kind": "mixed",
+    "goal_reached": true,
+    "goals": [
+      {"description": "查话费", "kind": "query", "status": "reached", "result": "您当前话费余额为 58.30 元"},
+      {"description": "转人工", "kind": "handoff", "status": "reached", "result": null}
+    ],
+    "reached_human": true,
+    "outcome": "goal_reached",
+    "summary": "已完成全部目标：「查话费」您当前话费余额为 58.30 元；已到达真人客服，请接管。（第 10 步，约 34 秒）"
+  }
+}
+```
+
+查到结果但后续接不上人工时，返回 `outcome="partial"`、`goal_reached=false`，并在 `goals` 里标出哪一项 `unresolved`；摘要会明确说“未获取到结果 / 没有完成”，不会假装成功。
+
+`GET /calls/{id}` 也返回同样的摘要对象。执行端应在收到 `handoff` 时用 `summary` 弹全屏通知，让用户知道进行到哪一步、对方最后说了什么；收到 `report` 时展示查询结果。单目标 `report` 后可以结束通话；目标链里 `report` 只表示当前目标完成，要继续等 `done=true` 再结束。
 
 ## 动作
 
@@ -126,7 +167,7 @@ curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
 | `speak` | 简短中文 | TTS 播报，播报时暂停 ASR 防回声 |
 | `request_human` | — | 尝试 0/人工键，或语音说“转人工” |
 | `handoff` | — | 停止自动化，高优先级通知用户接管 |
-| `report` | 查询结果文本 | 停止自动化，展示/播报结果并结束通话 |
+| `report` | 查询结果文本 | 展示/播报结果；单目标结束通话，目标链继续下一项 |
 | `end_call` | — | 挂断或停止 Agent |
 
 ## 约束

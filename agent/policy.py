@@ -36,6 +36,8 @@ def is_verification_prompt(event: Event) -> bool:
 
 def goal_action(event: Event, goal: CallGoal) -> Action | None:
     """Stop and report when the IVR has delivered the requested information."""
+    if goal.kind is not GoalKind.QUERY:
+        return None
     if event.type is not EventType.PROMPT:
         return None
     if is_verification_prompt(event):
@@ -83,6 +85,12 @@ class RuleBasedPolicy:
         self.goal_spec = CallGoal.from_text(goal, goal_kind)
         self.goal = self.goal_spec.description
         self.max_repeats = max_repeats
+        self._last_prompt = ""
+        self._repeat_count = 0
+
+    def set_goal(self, goal: CallGoal) -> None:
+        self.goal_spec = goal
+        self.goal = goal.description
         self._last_prompt = ""
         self._repeat_count = 0
 
@@ -190,6 +198,15 @@ class LLMPolicy:
         self._last_prompt = ""
         self._repeat_count = 0
 
+    def set_goal(self, goal: CallGoal) -> None:
+        self.goal_spec = goal
+        self.goal = goal.description
+        setter = getattr(self.fallback, "set_goal", None)
+        if callable(setter):
+            setter(goal)
+        self._last_prompt = ""
+        self._repeat_count = 0
+
     def decide(self, event: Event, history: Sequence[Event]) -> Action:
         action = goal_action(event, self.goal_spec)
         if action is not None:
@@ -221,6 +238,13 @@ class LLMPolicy:
         self, action: Action, event: Event, history: Sequence[Event]
     ) -> Action:
         """Reject hallucinated digits and map spoken selections back to keys."""
+        if action.type in (
+            ActionType.REPORT,
+            ActionType.HANDOFF,
+            ActionType.END_CALL,
+        ):
+            # Completion and safety actions are deterministic, not LLM choices.
+            return self.fallback.decide(event, history)
         options = event.meta.get("options", [])
         if not options:
             return action
@@ -269,6 +293,15 @@ class LLMPolicy:
                     # No explicit query signal: use deterministic menu order
                     # instead of an LLM guess about unlabeled options.
                     return self.fallback.decide(event, history)
+            elif (
+                chosen is not None
+                and not self._is_human_option(chosen)
+                and any(self._is_human_option(option) for option in options)
+                and not self._has_goal_keyword(chosen)
+            ):
+                # A direct human option exists and the chosen entry is unrelated;
+                # do not let the LLM wander before a handoff.
+                return self.fallback.decide(event, history)
             return action
         if action.type is ActionType.SPEAK and not event.meta.get("voice"):
             for option in options:
