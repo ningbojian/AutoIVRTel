@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,12 +17,13 @@ from .types import Action, ActionType, Event
 
 SYSTEM_PROMPT = """你是电话 IVR 导航 Agent 的决策器。唯一目标：把通话导航到真人客服，然后交接给用户。
 
-每一步你会收到当前电话里听到的内容和可选按键。只输出一个 JSON 对象，不要输出其他文字：
+每一步你会收到当前电话里听到的内容和可选按键。只输出一个 JSON 对象，不要输出其他文字、解释、思考过程或 Markdown：
 {"action": "wait|dtmf|speak|request_human|handoff|end_call", "value": "...", "reason": "..."}
 
 规则：
 - 菜单里出现"转人工/人工客服/客服/0"等选项时，优先选择转人工。
-- 当前是语音导航（voice=true）时，用 speak 说出简短意图，例如"转人工"。
+- 当前事件给出可选按键（options 非空）且 voice 不为 true 时，必须用 dtmf 选择 options 中的一个 digit，不要用 speak。
+- 当前是语音导航（voice=true）时，可以用 speak 说出简短意图，例如"转人工"；如果同时给出了明确的转人工按键，也可以按该键。
 - 等待音乐、排队播报、接通提示时用 wait。
 - 听到真人说话时用 handoff（系统通常会自动处理）。
 - 连续多轮菜单重复或找不到目标时，用 request_human。
@@ -30,6 +32,8 @@ SYSTEM_PROMPT = """你是电话 IVR 导航 Agent 的决策器。唯一目标：�
 
 DEFAULT_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
 DEFAULT_MODEL = "glm-4.7-flash"
+DEFAULT_FALLBACK_MODELS = ("glm-4.5-flash", "glm-4-flash-250414")
+DEFAULT_MAX_TOKENS = 1200
 
 
 def load_env_file(path: Path | None = None) -> None:
@@ -68,8 +72,10 @@ class LLMConfig:
     api_key: str
     base_url: str = DEFAULT_BASE_URL
     model: str = DEFAULT_MODEL
-    timeout: float = 20.0
+    timeout: float = 30.0
     temperature: float = 0.2
+    max_tokens: int = DEFAULT_MAX_TOKENS
+    fallback_models: tuple[str, ...] = DEFAULT_FALLBACK_MODELS
 
     def __post_init__(self) -> None:
         if any(ord(char) > 127 for char in self.api_key):
@@ -77,6 +83,8 @@ class LLMConfig:
                 "LLM_API_KEY 含非 ASCII 字符，请检查是否误填了中文占位符；"
                 "请填入智谱控制台复制的纯 ASCII key。"
             )
+        if self.max_tokens <= 0:
+            raise ValueError("LLM_MAX_TOKENS 必须是正整数")
 
     @classmethod
     def from_env(cls) -> "LLMConfig":
@@ -91,6 +99,12 @@ class LLMConfig:
                 "未配置 LLM_API_KEY（智谱 API Key，也兼容 ZAI_API_KEY / OPENAI_API_KEY）。"
                 "请按 .env.example 设置环境变量。"
             )
+        fallback_raw = os.environ.get("LLM_FALLBACK_MODELS", "")
+        fallback_models = (
+            tuple(model.strip() for model in fallback_raw.split(",") if model.strip())
+            if fallback_raw
+            else DEFAULT_FALLBACK_MODELS
+        )
         return cls(
             api_key=api_key,
             base_url=os.environ.get("LLM_BASE_URL")
@@ -101,6 +115,10 @@ class LLMConfig:
             or os.environ.get("ZAI_MODEL")
             or os.environ.get("OPENAI_MODEL")
             or DEFAULT_MODEL,
+            max_tokens=int(
+                os.environ.get("LLM_MAX_TOKENS") or DEFAULT_MAX_TOKENS
+            ),
+            fallback_models=fallback_models,
         )
 
 
@@ -149,25 +167,94 @@ def parse_action(payload: dict) -> Action:
 
 
 class OpenAICompatibleClient:
-    """Calls ``{base_url}/chat/completions`` and parses one JSON action."""
+    """Calls ``{base_url}/chat/completions`` and parses one JSON action.
+
+    Free models are often rate-limited or return a truncated answer when the
+    reasoning budget is too small, so the client walks a model fallback list
+    and retries once with a larger token budget.
+    """
 
     def __init__(self, config: LLMConfig) -> None:
         self.config = config
+        self.last_model: str | None = None
+        self.last_error: Exception | None = None
 
     @classmethod
     def from_env(cls) -> "OpenAICompatibleClient":
         return cls(LLMConfig.from_env())
 
+    def model_candidates(self) -> list[str]:
+        models = [self.last_model, self.config.model, *self.config.fallback_models]
+        return list(dict.fromkeys(model for model in models if model))
+
     def decide(self, goal: str, event: Event, history: Sequence[Event]) -> Action:
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": build_user_message(goal, event, history)},
+        ]
+        failures: list[str] = []
+        for model in self.model_candidates():
+            try:
+                action = self._decide_with_model(model, messages)
+            except urllib.error.HTTPError as exc:
+                detail = self._http_detail(exc)
+                failures.append(f"{model}: HTTP {exc.code} {detail}".strip())
+                if exc.code in (401, 403):
+                    raise RuntimeError(
+                        f"LLM 认证失败（{model}）：HTTP {exc.code}。请检查 LLM_API_KEY。"
+                    ) from exc
+                continue
+            except Exception as exc:
+                failures.append(f"{model}: {type(exc).__name__}: {exc}")
+                continue
+            self.last_model = model
+            self.last_error = None
+            return action
+        self.last_error = RuntimeError("; ".join(failures) or "no model available")
+        raise self.last_error
+
+    def _decide_with_model(self, model: str, messages: list[dict]) -> Action:
+        max_tokens = self.config.max_tokens
+        for attempt in (0, 1):
+            body = self._post_with_json_fallback(model, messages, max_tokens)
+            choice = (body.get("choices") or [{}])[0]
+            message = choice.get("message") or {}
+            content = self._message_content(message)
+            try:
+                return parse_action(extract_json(content))
+            except (ValueError, json.JSONDecodeError):
+                if choice.get("finish_reason") == "length" and attempt == 0:
+                    max_tokens = min(max_tokens * 2, 4000)
+                    continue
+                raise
+        raise ValueError("LLM response truncated")
+
+    def _post_with_json_fallback(
+        self, model: str, messages: list[dict], max_tokens: int
+    ) -> dict:
+        try:
+            return self._post(model, messages, max_tokens, json_mode=True)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 400:
+                raise
+            # Some OpenAI-compatible endpoints do not support response_format.
+            return self._post(model, messages, max_tokens, json_mode=False)
+
+    def _post(
+        self,
+        model: str,
+        messages: list[dict],
+        max_tokens: int,
+        json_mode: bool,
+    ) -> dict:
         payload = {
-            "model": self.config.model,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": build_user_message(goal, event, history)},
-            ],
+            "model": model,
+            "messages": messages,
             "temperature": self.config.temperature,
-            "max_tokens": 200,
+            "max_tokens": max_tokens,
         }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
         request = urllib.request.Request(
             self.config.base_url.rstrip("/") + "/chat/completions",
             data=json.dumps(payload).encode("utf-8"),
@@ -178,10 +265,26 @@ class OpenAICompatibleClient:
             method="POST",
         )
         with urllib.request.urlopen(request, timeout=self.config.timeout) as response:
-            body = json.loads(response.read().decode("utf-8"))
-        content = body["choices"][0]["message"].get("content", "")
+            return json.loads(response.read().decode("utf-8"))
+
+    @staticmethod
+    def _message_content(message: dict) -> str:
+        content = message.get("content") or ""
         if isinstance(content, list):
             content = "".join(
                 part.get("text", "") for part in content if isinstance(part, dict)
             )
-        return parse_action(extract_json(content))
+        content = str(content)
+        if content.strip():
+            return content
+        # Reasoning models may leave content empty and put everything in
+        # reasoning_content; try it as a last resort.
+        return str(message.get("reasoning_content") or "")
+
+    @staticmethod
+    def _http_detail(exc: urllib.error.HTTPError) -> str:
+        try:
+            body = exc.read().decode("utf-8", errors="ignore")
+        except Exception:
+            body = ""
+        return " ".join(body.split())[:200]

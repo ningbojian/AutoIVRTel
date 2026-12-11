@@ -136,6 +136,31 @@ class LLMPolicy:
             return Action(ActionType.REQUEST_HUMAN, reason="menu repeated")
 
         try:
-            return self.client.decide(self.goal, event, history[-self.history_limit :])
+            action = self.client.decide(self.goal, event, history[-self.history_limit :])
         except Exception:
             return self.fallback.decide(event, history)
+        return self._validate_llm_action(action, event, history)
+
+    def _validate_llm_action(
+        self, action: Action, event: Event, history: Sequence[Event]
+    ) -> Action:
+        """Reject hallucinated digits and map spoken selections back to keys."""
+        options = event.meta.get("options", [])
+        if not options:
+            return action
+        digits = {str(option.get("digit")) for option in options}
+        if action.type is ActionType.DTMF:
+            if action.value in digits:
+                return action
+            return self.fallback.decide(event, history)
+        if action.type is ActionType.SPEAK and not event.meta.get("voice"):
+            for option in options:
+                label = str(option.get("label", ""))
+                if action.value and (action.value in label or label in action.value):
+                    return Action(
+                        ActionType.DTMF,
+                        value=str(option["digit"]),
+                        reason=f"llm speak mapped to option: {label}",
+                    )
+            return self.fallback.decide(event, history)
+        return action

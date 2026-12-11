@@ -53,6 +53,11 @@ def main(argv: list[str] | None = None) -> int:
     session = Session(SimulatorTransport(tree), policy, max_steps=args.max_steps)
     result = session.run()
 
+    if args.policy == "llm":
+        used_model = getattr(getattr(policy, "client", None), "last_model", None)
+        if used_model:
+            print(f"LLM model: {used_model}", file=sys.stderr)
+
     if args.json:
         payload = {
             "reached_human": result.reached_human,

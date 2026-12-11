@@ -72,10 +72,10 @@ ASR 把通话语音转成文字，TTS 把“转人工”等短句说出来；它
 
 | 方案 | 费用 | 建议 |
 |---|---|---|
-| Android 系统 `TextToSpeech` | 免费 | **V1 首选**，用于“转人工”等短句；播报时暂停 ASR 防回声 |
-| Android `SpeechRecognizer` | 免费 | 可做 Demo；为麦克风设计，喂通话音频受限，机型差异大 |
-| 智谱 GLM-ASR-2512 | 约 0.012 元/分钟 | **V1 推荐**：中文/方言、自定义词汇（运营商名、套餐名）；需用户同意音频上云 |
-| sherpa-onnx / Whisper 本地 | 免费 | V2 隐私模式；占 CPU/电量，8kHz 通话音频准确率下降 |
+| Android 系统 `TextToSpeech` | 免费 | **V1 采用**，用于“转人工”等短句；播报时暂停 ASR 防回声 |
+| Android `SpeechRecognizer` | 免费 | 不采用：为麦克风设计，喂通话音频受限，机型差异大 |
+| **sherpa-onnx 端侧 ASR** | 免费（Apache-2.0） | **V1 首选（已确认）**：离线、音频不出手机、无按分钟费用；带小型流式中文模型，需实测 |
+| 智谱 GLM-ASR-2512 | 约 0.012 元/分钟 | **可选备选**：中文/方言、自定义词汇、准确率高；需用户同意音频上云 |
 | 智谱 GLM-TTS | 2 元/万字符 | 可选；MVP 用系统 TTS 足够 |
 
 注意真实通话是 8kHz 窄带，且免提外放+麦克风回采会混入双方声音，需要 AEC、VAD 和自定义词汇。若做云端 ASR，必须明确告知用户并做 PIPL 评估。
@@ -101,7 +101,7 @@ ASR 把通话语音转成文字，TTS 把“转人工”等短句说出来；它
 - **运行成本**：CPU/电量/发热；8kHz 通话音频要重采样；准确率通常低于云端。
 - **许可证**：sherpa-onnx Apache-2.0；Whisper 代码 MIT；模型各自许可证要核对，商用前确认。
 
-**推荐**：V1 用云端 ASR（GLM-ASR-2512），APK 小、准确率高、上线快；V2 再提供可选“本地识别”下载包（sherpa-onnx + 小流式中文模型），作为隐私/离线模式。不默认捆绑 Whisper 大模型。
+**已确认 V1 方案**：**系统 TTS + sherpa-onnx 端侧 ASR**。音频在设备内处理，没有云端按分钟费用，也避免上传通话内容。需要重点验证：8kHz 重采样、VAD/AEC、低端机 CPU/电量/延迟、`arm64-v8a`、运营商/套餐等自定义词汇准确率、APK 体积（内置或首次下载）。云端 ASR（GLM-ASR-2512）只作**可选备选**，用于低端机、方言/噪声或准确率不达标场景；不默认捆绑 Whisper 大模型。
 
 ## 动作执行
 
@@ -143,15 +143,15 @@ iOS App ──WebRTC/SIP──► 云端网关 ──PSTN──► 商家 IVR
 
 ## 里程碑
 
-- **V0 Copilot**：用户自己拨号，App 听免提、提示按哪个键，用户按；显示 `progress.summary`。验证 ASR/事件提取。
-- **V1 Auto**：App 拨号、自动 DTMF/语音、排队等待、真人接起通知接管；系统 TTS + 云端 ASR。
+- **V0 Copilot**：用户自己拨号，App 听免提、提示按哪个键，用户按；显示 `progress.summary`。验证端侧 sherpa-onnx 对 8kHz 通话音频的识别和事件提取。
+- **V1 Auto**：App 拨号、自动 DTMF/语音、排队等待、真人接起通知接管；系统 TTS + 端侧 sherpa-onnx ASR。
 - **V2 云端**：SIP/CPaaS 云端线路，覆盖 iOS 和不能装 App 的用户；需要 B24/备案等合规。
 
 ## 下一步
 
 1. 克隆 fork，确认能编译、能在测试机拨号。
 2. 加 `BridgeClient`（OkHttp/HttpURLConnection 均可），跑通 `/calls` 与 `/events`，展示 `progress.summary`。
-3. 接系统 TTS + 云端 ASR，跑通 ASR → EventBuilder → bridge 的最小闭环。
+3. 接系统 TTS + sherpa-onnx 端侧 ASR（8kHz 重采样、VAD/AEC），跑通 ASR → EventBuilder → bridge 的最小闭环。
 4. 实现无障碍 DTMF，测 3 个机型。
 5. 实现接管通知与摘要卡片。
 6. 用 2 条真实运营商热线做 V0 采集，回流成评测树。
