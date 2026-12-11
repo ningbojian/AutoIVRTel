@@ -5,20 +5,34 @@
   "nodes": {
     "welcome": {
       "type": "menu",
-      "prompt": "欢迎致电示例运营商，话费流量查询请按1，宽带业务请按2，转人工请按0",
+      "prompt": "欢迎致电示例运营商，话费流量查询请按1，套餐查询请按2，宽带业务请按3，转人工请按0",
       "options": [
-        { "digit": "1", "label": "话费流量查询", "next": "balance" },
-        { "digit": "2", "label": "宽带业务", "next": "broadband" },
+        { "digit": "1", "label": "话费流量查询", "next": "usage" },
+        { "digit": "2", "label": "套餐查询", "next": "plan_result" },
+        { "digit": "3", "label": "宽带业务", "next": "broadband" },
         { "digit": "0", "label": "转人工", "next": "transfer" }
       ]
     },
-    "balance": {
+    "usage": {
       "type": "menu",
-      "prompt": "话费流量查询请按1，转人工请按0",
+      "prompt": "话费查询请按1，流量查询请按2，转人工请按0",
       "options": [
-        { "digit": "1", "label": "查询结果", "next": "end" },
+        { "digit": "1", "label": "话费查询", "next": "balance_result" },
+        { "digit": "2", "label": "流量查询", "next": "data_result" },
         { "digit": "0", "label": "转人工", "next": "transfer" }
       ]
+    },
+    "balance_result": {
+      "type": "result",
+      "prompt": "您当前话费余额为 58.30 元，本月已产生话费 21.70 元。"
+    },
+    "data_result": {
+      "type": "result",
+      "prompt": "您本月已使用流量 12.6GB，剩余流量 7.4GB。"
+    },
+    "plan_result": {
+      "type": "result",
+      "prompt": "您当前套餐为畅享 59 元套餐，包含 20GB 流量和 300 分钟通话。"
     },
     "broadband": {
       "type": "menu",

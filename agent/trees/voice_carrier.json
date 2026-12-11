@@ -12,8 +12,22 @@
       ],
       "voice_options": [
         { "keywords": ["转人工", "人工", "客服"], "next": "transfer" },
-        { "keywords": ["流量", "套餐", "话费"], "next": "hold" }
+        { "keywords": ["流量", "上网"], "next": "data_result" },
+        { "keywords": ["话费", "余额"], "next": "balance_result" },
+        { "keywords": ["套餐", "资费"], "next": "plan_result" }
       ]
+    },
+    "balance_result": {
+      "type": "result",
+      "prompt": "您当前话费余额为 58.30 元。"
+    },
+    "data_result": {
+      "type": "result",
+      "prompt": "您本月已使用流量 12.6GB，剩余流量 7.4GB。"
+    },
+    "plan_result": {
+      "type": "result",
+      "prompt": "您当前套餐为畅享 59 元套餐，包含 20GB 流量和 300 分钟通话。"
     },
     "transfer": { "type": "hold", "music_ticks": 2, "next": "queue" },
     "hold": { "type": "hold", "music_ticks": 2, "next": "queue" },

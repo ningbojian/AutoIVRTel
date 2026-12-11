@@ -42,6 +42,24 @@ class BridgeSessionTests(unittest.TestCase):
         self.assertEqual(response["summary"]["outcome"], "verification_handoff")
         self.assertIn("身份核验", response["summary"]["summary"])
 
+    def test_query_goal_reports_answer(self) -> None:
+        bridge = BridgeSession(goal="查话费")
+        text = "您当前话费余额为 58.30 元"
+        response = bridge.push(
+            {
+                "type": "prompt",
+                "text": text,
+                "meta": {"goal_reached": True, "answer": text},
+            }
+        )
+        self.assertEqual(response["action"]["type"], "report")
+        self.assertTrue(response["done"])
+        self.assertEqual(response["summary"]["outcome"], "goal_reached")
+        self.assertTrue(response["summary"]["goal_reached"])
+        self.assertIn("58.30", response["summary"]["result"])
+        self.assertIn("已完成", response["summary"]["summary"])
+        self.assertEqual(response["progress"]["goal_kind"], "query")
+
     def test_unknown_event_rejected(self) -> None:
         with self.assertRaises(ValueError):
             BridgeSession().push({"type": "bogus"})

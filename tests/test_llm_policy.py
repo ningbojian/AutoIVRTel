@@ -12,12 +12,13 @@ from unittest.mock import patch
 from agent.llm import (
     LLMConfig,
     OpenAICompatibleClient,
+    build_user_message,
     extract_json,
     load_env_file,
     parse_action,
 )
-from agent.policy import LLMPolicy, RuleBasedPolicy
-from agent.types import Action, ActionType, Event, EventType
+from agent.policy import LLMPolicy, RuleBasedPolicy, goal_action
+from agent.types import Action, ActionType, CallGoal, Event, EventType, GoalKind
 
 
 class FakeResponse:
@@ -51,11 +52,156 @@ class FakeClient:
         self.error = error
         self.calls = 0
 
-    def decide(self, goal, event, history):
+    def decide(self, goal, event, history, goal_kind="handoff"):
         self.calls += 1
         if self.error is not None:
             raise self.error
         return self.action
+
+
+class GoalTests(unittest.TestCase):
+    def test_from_text_infers_query_goals(self) -> None:
+        balance = CallGoal.from_text("查话费")
+        self.assertEqual(balance.kind, GoalKind.QUERY)
+        self.assertIn("话费", balance.keywords)
+        self.assertEqual(CallGoal.from_text("转人工").kind, GoalKind.HANDOFF)
+        self.assertEqual(CallGoal.from_text("随便聊聊", "query").kind, GoalKind.QUERY)
+        points = CallGoal.from_text("查一下我的积分")
+        self.assertEqual(points.kind, GoalKind.QUERY)
+        self.assertIn("积分", points.keywords)
+        self.assertEqual(CallGoal.from_text("办理套餐").kind, GoalKind.HANDOFF)
+
+    def test_query_goal_prefers_self_service_over_human(self) -> None:
+        policy = RuleBasedPolicy(goal="查话费")
+        event = Event(
+            EventType.PROMPT,
+            "话费查询请按1，转人工请按0",
+            {
+                "options": [
+                    {"digit": "0", "label": "转人工"},
+                    {"digit": "1", "label": "话费查询"},
+                ]
+            },
+        )
+        action = policy.decide(event, [])
+        self.assertEqual(action.type, ActionType.DTMF)
+        self.assertEqual(action.value, "1")
+        self.assertIn("query option", action.reason)
+
+    def test_answer_meta_reports_goal(self) -> None:
+        goal = CallGoal.from_text("查话费")
+        text = "您当前话费余额为 58.30 元"
+        event = Event(
+            EventType.PROMPT,
+            text,
+            {"goal_reached": True, "answer": text},
+        )
+        action = goal_action(event, goal)
+        self.assertIsNotNone(action)
+        self.assertEqual(action.type, ActionType.REPORT)
+        self.assertIn("58.30", action.value)
+
+    def test_verification_takes_precedence_over_answer(self) -> None:
+        goal = CallGoal.from_text("查话费")
+        event = Event(
+            EventType.PROMPT,
+            "请输入身份证号后四位",
+            {"verification": True, "goal_reached": True, "answer": "x"},
+        )
+        self.assertIsNone(goal_action(event, goal))
+
+    def test_llm_policy_reports_answer_without_llm(self) -> None:
+        client = FakeClient(error=AssertionError("LLM must not be called"))
+        policy = LLMPolicy(client, goal="查话费")
+        action = policy.decide(
+            Event(
+                EventType.PROMPT,
+                "您当前话费余额为 58.30 元",
+                {"goal_reached": True},
+            ),
+            [],
+        )
+        self.assertEqual(action.type, ActionType.REPORT)
+        self.assertEqual(client.calls, 0)
+
+    def test_llm_policy_rejects_human_choice_for_query_goal(self) -> None:
+        client = FakeClient(action=Action(ActionType.DTMF, "0", "llm"))
+        policy = LLMPolicy(client, goal="查话费")
+        event = Event(
+            EventType.PROMPT,
+            "话费查询请按1，转人工请按0",
+            {
+                "options": [
+                    {"digit": "0", "label": "转人工"},
+                    {"digit": "1", "label": "话费查询"},
+                ]
+            },
+        )
+        action = policy.decide(event, [])
+        self.assertEqual(action.type, ActionType.DTMF)
+        self.assertEqual(action.value, "1")
+
+    def test_llm_policy_does_not_abandon_query_early(self) -> None:
+        client = FakeClient(action=Action(ActionType.REQUEST_HUMAN, reason="llm"))
+        policy = LLMPolicy(client, goal="查话费")
+        event = Event(
+            EventType.PROMPT,
+            "话费查询请按1，转人工请按0",
+            {
+                "options": [
+                    {"digit": "0", "label": "转人工"},
+                    {"digit": "1", "label": "话费查询"},
+                ]
+            },
+        )
+        action = policy.decide(event, [])
+        self.assertEqual(action.type, ActionType.DTMF)
+        self.assertEqual(action.value, "1")
+
+    def test_llm_policy_uses_menu_order_without_query_signal(self) -> None:
+        client = FakeClient(action=Action(ActionType.DTMF, "3", "llm"))
+        policy = LLMPolicy(client, goal="查账单")
+        event = Event(
+            EventType.PROMPT,
+            "个人业务请选择：信用卡请按1，储蓄卡请按2，贷款请按3",
+            {
+                "options": [
+                    {"digit": "1", "label": "信用卡"},
+                    {"digit": "2", "label": "储蓄卡"},
+                    {"digit": "3", "label": "贷款"},
+                ]
+            },
+        )
+        action = policy.decide(event, [])
+        self.assertEqual(action.type, ActionType.DTMF)
+        self.assertEqual(action.value, "1")
+
+    def test_llm_policy_prefers_specific_query_option(self) -> None:
+        client = FakeClient(action=Action(ActionType.DTMF, "1", "llm"))
+        policy = LLMPolicy(client, goal="查套餐")
+        event = Event(
+            EventType.PROMPT,
+            "话费流量查询请按1，套餐查询请按2",
+            {
+                "options": [
+                    {"digit": "1", "label": "话费流量查询"},
+                    {"digit": "2", "label": "套餐查询"},
+                ]
+            },
+        )
+        action = policy.decide(event, [])
+        self.assertEqual(action.type, ActionType.DTMF)
+        self.assertEqual(action.value, "2")
+
+    def test_llm_message_includes_goal_kind(self) -> None:
+        event = Event(
+            EventType.PROMPT,
+            "请选择",
+            {"options": [{"digit": "1", "label": "话费查询"}]},
+        )
+        message = build_user_message("查话费", event, [], "query")
+        self.assertIn("目标类型：query", message)
+        self.assertIn("不要提前转人工", message)
 
 
 class LLMPolicyTests(unittest.TestCase):

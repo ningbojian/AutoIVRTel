@@ -24,10 +24,14 @@
       "type": "menu",
       "prompt": "信用卡业务：账单查询请按1，挂失请按2，转人工请按0",
       "options": [
-        { "digit": "1", "label": "账单查询", "next": "hold" },
+        { "digit": "1", "label": "账单查询", "next": "bill_result" },
         { "digit": "2", "label": "挂失", "next": "hold" },
         { "digit": "0", "label": "转人工", "next": "transfer" }
       ]
+    },
+    "bill_result": {
+      "type": "result",
+      "prompt": "您本期信用卡账单为 3,280.50 元，最低还款额为 328.05 元。"
     },
     "corporate": {
       "type": "menu",

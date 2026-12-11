@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .policy import RuleBasedPolicy
 from .session import Session
-from .types import Event, EventType
+from .types import CallGoal, Event, EventType
 
 
 def event_from_payload(payload: dict) -> Event:
@@ -34,10 +34,19 @@ def event_from_payload(payload: dict) -> Event:
 class BridgeSession:
     """One live call: policy state, event history and decision log."""
 
-    def __init__(self, goal: str = "转人工", policy=None) -> None:
+    def __init__(
+        self, goal: str = "转人工", policy=None, goal_kind: str | None = None
+    ) -> None:
         self.call_id = uuid.uuid4().hex
-        self.goal = goal
-        self.session = Session(transport=None, policy=policy or RuleBasedPolicy(goal=goal))
+        self.goal_spec = CallGoal.from_text(goal, goal_kind)
+        self.goal = self.goal_spec.description
+        self.goal_kind = self.goal_spec.kind.value
+        self.session = Session(
+            transport=None,
+            policy=policy
+            or RuleBasedPolicy(goal=goal, goal_kind=goal_kind),
+            goal=self.goal_spec,
+        )
         self.done = False
 
     def push(self, payload: dict) -> dict:
@@ -45,7 +54,7 @@ class BridgeSession:
             raise ValueError("call already finished")
         event = event_from_payload(payload)
         action = self.session.step(event)
-        if action.type.value in ("handoff", "end_call"):
+        if action.type.value in ("handoff", "report", "end_call"):
             self.done = True
         response = {
             "action": {
@@ -66,6 +75,9 @@ class BridgeSession:
         return {
             "call_id": self.call_id,
             "goal": self.goal,
+            "goal_kind": self.goal_kind,
+            "goal_reached": result.goal_reached,
+            "result": result.result_text or None,
             "steps": result.steps,
             "outcome": result.outcome,
             "reached_human": result.reached_human,
@@ -75,7 +87,11 @@ class BridgeSession:
 
 class BridgeHandler(BaseHTTPRequestHandler):
     sessions: dict[str, BridgeSession] = {}
-    policy_factory = staticmethod(lambda goal: RuleBasedPolicy(goal=goal))
+    policy_factory = staticmethod(
+        lambda goal, goal_kind=None: RuleBasedPolicy(
+            goal=goal, goal_kind=goal_kind
+        )
+    )
 
     def _send(self, status: int, payload: dict | None = None) -> None:
         body = b"" if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -115,9 +131,25 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
         if self.path == "/calls":
             goal = str(payload.get("goal") or "转人工")
-            bridge = BridgeSession(goal=goal, policy=self.policy_factory(goal))
+            goal_kind = payload.get("goal_kind")
+            try:
+                bridge = BridgeSession(
+                    goal=goal,
+                    goal_kind=goal_kind,
+                    policy=self.policy_factory(goal, goal_kind),
+                )
+            except ValueError as exc:
+                self._send(400, {"error": str(exc)})
+                return
             self.sessions[bridge.call_id] = bridge
-            self._send(201, {"call_id": bridge.call_id, "goal": goal})
+            self._send(
+                201,
+                {
+                    "call_id": bridge.call_id,
+                    "goal": bridge.goal,
+                    "goal_kind": bridge.goal_kind,
+                },
+            )
             return
 
         if self.path.startswith("/calls/") and self.path.endswith("/events"):
@@ -169,13 +201,19 @@ def main(argv: list[str] | None = None) -> int:
 
             client = OpenAICompatibleClient.from_env()
             BridgeHandler.policy_factory = staticmethod(
-                lambda goal: LLMPolicy(client, goal=goal)
+                lambda goal, goal_kind=None: LLMPolicy(
+                    client, goal=goal, goal_kind=goal_kind
+                )
             )
         except RuntimeError as exc:
             print(f"配置错误: {exc}", file=sys.stderr)
             return 2
     else:
-        BridgeHandler.policy_factory = staticmethod(lambda goal: RuleBasedPolicy(goal=goal))
+        BridgeHandler.policy_factory = staticmethod(
+            lambda goal, goal_kind=None: RuleBasedPolicy(
+                goal=goal, goal_kind=goal_kind
+            )
+        )
 
     server = ThreadingHTTPServer((args.host, args.port), BridgeHandler)
     print(f"AutoIVRTel bridge listening on http://{args.host}:{args.port} (policy={args.policy})")

@@ -15,15 +15,16 @@ from typing import Sequence
 
 from .types import Action, ActionType, Event
 
-SYSTEM_PROMPT = """你是电话 IVR 导航 Agent 的决策器。唯一目标：把通话导航到真人客服，然后交接给用户。
+SYSTEM_PROMPT = """你是电话 IVR 导航 Agent 的决策器。目标：完成用户委托的目标，不一定是转人工。
 
-每一步你会收到当前电话里听到的内容和可选按键。只输出一个 JSON 对象，不要输出其他文字、解释、思考过程或 Markdown：
+每一步你会收到当前电话里听到的内容、目标类型和可选按键。只输出一个 JSON 对象，不要输出其他文字、解释、思考过程或 Markdown：
 {"action": "wait|dtmf|speak|request_human|handoff|end_call", "value": "...", "reason": "..."}
 
 规则：
-- 菜单里出现"转人工/人工客服/客服/0"等选项时，优先选择转人工。
+- 目标类型为 handoff（转人工）时，菜单里出现"转人工/人工客服/客服/0"等选项，优先选择人工。
+- 目标类型为 query（查话费/流量/套餐/账单等）时，优先选择对应的自助查询入口，不要提前转人工；找不到入口、菜单重复或必须人工处理时才 request_human。
 - 当前事件给出可选按键（options 非空）且 voice 不为 true 时，必须用 dtmf 选择 options 中的一个 digit，不要用 speak。
-- 当前是语音导航（voice=true）时，可以用 speak 说出简短意图，例如"转人工"；如果同时给出了明确的转人工按键，也可以按该键。
+- 当前是语音导航（voice=true）时，可以用 speak 说出简短目标，例如"查话费"或"转人工"；如果同时给出了明确按键，也可以按该键。
 - 等待音乐、排队播报、接通提示时用 wait。
 - 听到真人说话时用 handoff（系统通常会自动处理）。
 - 连续多轮菜单重复或找不到目标时，用 request_human。
@@ -122,8 +123,17 @@ class LLMConfig:
         )
 
 
-def build_user_message(goal: str, event: Event, history: Sequence[Event]) -> str:
-    lines = [f"目标：{goal}"]
+def build_user_message(
+    goal: str,
+    event: Event,
+    history: Sequence[Event],
+    goal_kind: str = "handoff",
+) -> str:
+    lines = [f"目标：{goal}", f"目标类型：{goal_kind}"]
+    if goal_kind == "query":
+        lines.append("这是查询类目标：优先自助查询入口，不要提前转人工。")
+    else:
+        lines.append("这是转人工目标：优先人工/客服入口。")
     if history:
         lines.append("最近事件：")
         for previous in history:
@@ -187,10 +197,19 @@ class OpenAICompatibleClient:
         models = [self.last_model, self.config.model, *self.config.fallback_models]
         return list(dict.fromkeys(model for model in models if model))
 
-    def decide(self, goal: str, event: Event, history: Sequence[Event]) -> Action:
+    def decide(
+        self,
+        goal: str,
+        event: Event,
+        history: Sequence[Event],
+        goal_kind: str = "handoff",
+    ) -> Action:
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": build_user_message(goal, event, history)},
+            {
+                "role": "user",
+                "content": build_user_message(goal, event, history, goal_kind),
+            },
         ]
         failures: list[str] = []
         for model in self.model_candidates():

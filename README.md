@@ -1,20 +1,20 @@
 # AutoIVRTel
 
-> 替你拨号、听菜单、按键/说话、排队等待；真人客服接起后，把电话交给你。
+> 替你拨号、听菜单、按键/说话、排队等待；查话费/流量/套餐，或把电话交给真人。
 
-开源的全自动 IVR 电话代办 Agent。目标不是陪聊，而是完成一条固定链路：**拨号 → 导航/分流 → 排队等待 → 到达人工坐席 → 通知用户接管**。
+开源的全自动 IVR 电话代办 Agent。目标不是陪聊，而是完成用户委托的目标：**拨号 → 导航/分流 → 查询结果或排队 → 带回答案 / 到达人工 → 通知用户接管**。查询类目标（话费、流量、套餐、账单）直接带回结果；转人工目标到达真人后交接。
 
-当前状态：Python 决策端可完整运行（规则 + LLM + 模拟器 + 评估 + 执行端 HTTP bridge + 实时进度摘要）；LLM 策略默认使用智谱免费文本模型 **GLM-4.7-Flash**，已用真实 key 跑通，过载时自动回退 `glm-4.5-flash`。**Android 执行端尚未实现**，方案见 [docs/android-executor.md](docs/android-executor.md)；V1 语音方案已确定为**端侧 sherpa-onnx ASR + 系统 TTS**。验收记录、待定事项和已知限制见 [REVIEW.md](REVIEW.md)。
+当前状态：Python 决策端可完整运行（规则 + LLM + 模拟器 + 评估 + 执行端 HTTP bridge + 实时进度摘要）；LLM 策略默认使用智谱免费文本模型 **GLM-4.7-Flash**，已用真实 key 跑通，过载时自动回退 `glm-4.5-flash` / `glm-4-flash-250414`。目标已泛化为**转人工 / 查话费 / 查流量 / 查套餐 / 查账单**。**Android 执行端尚未实现**，方案见 [docs/android-executor.md](docs/android-executor.md)；V1 语音方案已确定为**端侧 sherpa-onnx ASR + 系统 TTS**。验收记录、待定事项和已知限制见 [REVIEW.md](REVIEW.md)。
 
 ## 为什么做
 
 - 打客服要在菜单里反复按键、听等待音乐、盯着人工接入，耐心很快耗尽。
-- 现有 AI 通话产品多是"对话代理"，替你和对方聊；本项目是"注意力代理"，只负责把电话送到真人面前。
+- 现有 AI 通话产品多是"对话代理"，替你和对方聊；本项目是"注意力代理"：能自助办完的直接把结果带回来，必须人工的把你送到真人面前。
 - 运行在用户自己的手机和号码上：商家看到的是用户本人的号码，能真正完成预约/订座，而不只是信息查询。
 
 ## 边界
 
-MVP 只做：到达真人 + 通知/交接。
+MVP 做：查询类目标（话费/流量/套餐/账单）+ 转人工 + 通知/交接。
 
 不做：付款、下单、输入密码/验证码/身份证/银行卡号、冒充用户、批量外呼。
 用户主动发起；身份核验环节立即交接；录音默认本地加密、双方告知（执行端实现）。
@@ -35,38 +35,44 @@ MVP 只做：到达真人 + 通知/交接。
 
 - 手机端负责音频与执行；Python 只做决策，便于离线测试和替换模型。
 - 事件：`call_connected` / `ringback` / `prompt` / `hold_music` / `queue` / `human` / `user_takeover` / `call_ended`。
-- 动作：`wait` / `dtmf` / `speak` / `request_human` / `handoff` / `end_call`。
+- 动作：`wait` / `dtmf` / `speak` / `request_human` / `handoff` / `report` / `end_call`。
+- 目标：`handoff`（转人工）或 `query`（查话费/流量/套餐/账单等）；查询目标拿到 IVR 答案后返回 `report`。
 
 ## 快速开始
 
 要求 Python ≥ 3.10，零运行时依赖。
 
 ```bash
-python -m agent                          # 首发场景：运营商热线，规则策略
-python -m agent --tree agent/trees/bank.json
-python -m agent --tree agent/trees/voice_carrier.json
+python -m agent                          # 默认目标：转人工
+python -m agent --goal 查话费            # 查询类目标
+python -m agent --goal 查流量
+python -m agent --goal 查套餐
+python -m agent --tree agent/trees/bank.json --goal 查账单
+python -m agent --tree agent/trees/voice_carrier.json --goal 查流量
 python -m agent --json                   # JSON 决策日志 + 摘要
-python -m unittest discover -s tests -v  # 29 个离线测试
+python -m unittest discover -s tests -v  # 46 个离线测试
 ```
 
-评估所有场景：
+评估所有场景（按查询目标）：
 
 ```bash
-python -m agent.evaluate
-python -m agent.evaluate --out reports/evaluation.md
+python -m agent.evaluate --goal 查话费
+python -m agent.evaluate --goal 查话费 --out reports/evaluation.md
 ```
 
 输出示例：
 
 ```
-| IVR 树 | 结果 | 步数 | 模拟时长(s) | 关键动作 |
-|---|---|---|---|---|
-| bank | human | 8 | 23.6 | human picked up |
-| carrier | human | 7 | 19.9 | human picked up |
-| identity_check | verification_handoff | 2 | 6.2 | identity verification required |
+| IVR 树 | 目标 | 结果 | 目标达成 | 步数 | 模拟时长(s) | 关键动作 |
+|---|---|---|---|---|---|---|
+| bank | 查话费 | goal_reached | 是 | 4 | 16.9 | goal reached: 查话费 |
+| carrier | 查话费 | goal_reached | 是 | 3 | 14.0 | goal reached: 查话费 |
+| hold_long | 查话费 | human | 否 | 8 | 20.7 | human picked up |
 ...
-到达真人 5/6，平均步数 5.8，平均模拟时长 15.5s
+目标达成 3/6（到达真人 2/6），平均步数 4.0，平均模拟时长 12.3s
 ```
+
+`--goal-kind` 可强制目标类型：`auto`（默认，按目标文本推断）/ `handoff` / `query`。例如“办理套餐”会被推断为需要人工，而“查套餐”是自助查询。
 
 ### LLM 策略（默认使用智谱免费模型，默认关闭）
 
@@ -90,10 +96,11 @@ PowerShell 用 `$env:LLM_API_KEY="..."`。也可以把配置写到项目根目�
 - 免费推理模型会先输出思考内容；`max_tokens` 太小会把 JSON 截断。默认 `LLM_MAX_TOKENS=1200`，截断时还会自动加倍重试一次。
 - 请求带 `response_format={"type":"json_object"}`；若某个兼容端点不支持，会自动去掉该参数重试。
 - 换其他 OpenAI 兼容服务只需改 `LLM_BASE_URL` / `LLM_MODEL`；可用 `LLM_FALLBACK_MODELS` 配置逗号分隔的备选模型。
-- LLM 只处理菜单事件；等待、身份核验、真人、挂断走确定性规则；调用失败自动回退规则策略。
+- LLM 只处理菜单事件；等待、身份核验、真人、查询结果、挂断走确定性规则；调用失败自动回退规则策略。
+- LLM 提示里会带目标类型：`query` 优先自助查询入口，`handoff` 优先人工；没有明确查询信号时回退规则菜单顺序，避免模型猜错未标注的选项。
 - 免费模型仍可能限流或下线，具体额度以智谱控制台为准。
 
-实测（2026-12-11，`glm-4.7-flash` 过载时自动回退；连续调用也会退到 `glm-4-flash-250414`）：
+实测（2026-12-12，`glm-4.7-flash` 过载时自动回退；连续调用也会退到 `glm-4-flash-250414`）：
 
 ```
 python -m agent --policy llm
@@ -101,8 +108,11 @@ python -m agent --policy llm
 ...
 outcome=human reached_human=True steps=7 elapsed=19.9s
 
-python -m agent.evaluate --policy llm
-到达真人 5/6，平均步数 6.0，平均模拟时长 15.8s
+python -m agent --goal 查话费 --policy llm
+[00] prompt: ……话费流量查询请按1……  -> dtmf 1
+[01] prompt: 话费查询请按1……        -> dtmf 1
+[02] prompt: 您当前话费余额为 58.30 元 -> report
+已完成「查话费」：您当前话费余额为 58.30 元。（第 3 步，约 14 秒）
 ```
 
 ### ASR 和 TTS 是什么
@@ -119,12 +129,14 @@ python -m agent.evaluate --policy llm
 ```bash
 python -m agent.bridge --port 8765
 
+# 查询目标：查话费
 curl -s -X POST http://127.0.0.1:8765/calls \
-  -H 'Content-Type: application/json' -d '{"goal":"转人工"}'
+  -H 'Content-Type: application/json' \
+  -d '{"goal":"查话费","goal_kind":"query"}'
 
 curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
   -H 'Content-Type: application/json' \
-  -d '{"type":"prompt","text":"转人工请按0","meta":{"options":[{"digit":"0","label":"转人工"}]}}'
+  -d '{"type":"prompt","text":"话费流量查询请按1，转人工请按0","meta":{"options":[{"digit":"1","label":"话费查询"},{"digit":"0","label":"转人工"}]}}'
 ```
 
 完整协议见 [docs/bridge-protocol.md](docs/bridge-protocol.md)。
@@ -133,19 +145,24 @@ curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
 
 ```json
 {
-  "action": {"type": "dtmf", "value": "0", "reason": "human option: 转人工"},
+  "action": {"type": "dtmf", "value": "1", "reason": "query option: 话费查询"},
   "done": false,
   "progress": {
     "step": 1,
     "outcome": "incomplete",
-    "summary": "正在按键导航（按 0）（第 1 步）",
-    "last_event": {"type": "prompt", "text": "转人工请按 0"},
-    "last_action": {"type": "dtmf", "value": "0", "reason": "human option: 转人工"}
-  }
+    "summary": "正在按键导航（按 1）（第 1 步）",
+    "goal": "查话费",
+    "goal_kind": "query",
+    "goal_reached": false,
+    "result": null,
+    "last_event": {"type": "prompt", "text": "话费流量查询请按 1，转人工请按 0"},
+    "last_action": {"type": "dtmf", "value": "1", "reason": "query option: 话费查询"}
+  },
+  "summary": null
 }
 ```
 
-到达真人时会返回 `summary`，例如“已到达真人客服，请接管。对方说：您好，很高兴为您服务。（第 7 步，约 20 秒）”。执行端用它做通知和接管页，不再是黑盒。
+查到结果时，执行端推送 `meta.goal_reached=true` 和 `meta.answer`，决策端返回 `report`、`done=true`，摘要里带 `result` 和“已完成「查话费」：……”。转人工目标仍然返回 `handoff`，摘要里是“已到达真人客服，请接管……”。执行端用 `summary` 做通知和接管/结果页，不再是黑盒。
 
 ## 身份核验与安全
 
@@ -161,12 +178,12 @@ agent/
   types.py       事件/动作/目标
   policy.py      规则策略 + LLM 策略（含回退）
   llm.py         OpenAI 兼容客户端与 JSON 动作解析
-  simulator.py   JSON IVR 树模拟器（菜单/核验/等待/排队/真人）
+  simulator.py   JSON IVR 树模拟器（菜单/核验/结果/等待/排队/真人）
   session.py     事件 → 策略 → 动作，日志/结果分类/进度摘要
   bridge.py      执行端 HTTP bridge
   evaluate.py    全场景评估
   trees/         6 棵示例 IVR 树（虚构菜单，默认运营商）
-tests/           29 个离线测试
+tests/           46 个离线测试
 docs/            执行端方案与 bridge 协议
 REVIEW.md        验收记录：决定、疑问、限制
 ```
@@ -175,11 +192,14 @@ REVIEW.md        验收记录：决定、疑问、限制
 
 | 结果 | 含义 |
 |---|---|
-| `human` | 到达真人并交接 |
+| `goal_reached` | 查询类目标已拿到结果（`report`） |
+| `human` | 到达真人并交接；查询目标会标记 `goal_reached=false` |
 | `verification_handoff` | 遇到身份核验，安全交接 |
 | `ended` | 通话结束 |
 | `max_steps` | 超过步数上限（防死循环） |
 | `incomplete` | 其他未完成情况 |
+
+CLI 退出码以 `goal_reached` 为准：查询成功或转人工成功返回 0，否则返回 1。
 
 ## 平台支持与 iOS
 
@@ -190,6 +210,7 @@ REVIEW.md        验收记录：决定、疑问、限制
 ## 路线图
 
 - [x] 决策核心 + 规则策略 + 模拟器 + 测试
+- [x] 泛化目标：转人工 / 查话费 / 查流量 / 查套餐 / 查账单，`report` 带回结果
 - [x] LLM 策略（结构化输出 + 回退，默认智谱 GLM-4.7-Flash；真实 key 已验证）
 - [x] 等待/排队/核验/真人事件与指标
 - [x] 执行端 HTTP bridge + 协议
@@ -211,7 +232,7 @@ REVIEW.md        验收记录：决定、疑问、限制
 
 - [docs/bridge-protocol.md](docs/bridge-protocol.md) — 执行端与决策端的 HTTP 协议
 - [docs/android-executor.md](docs/android-executor.md) — Android 执行端实现方案（含 ASR/TTS、iOS 云端模式）
-- [REVIEW.md](REVIEW.md) — 2026-12-11 验收记录与待定事项
+- [REVIEW.md](REVIEW.md) — 2026-12-12 验收记录与待定事项
 
 ## 参考
 

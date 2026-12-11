@@ -13,6 +13,7 @@ class SimulatorTransport:
     Node types:
       menu   - plays a prompt and waits for DTMF/Speak input
       verify - identity-verification prompt; the agent must hand off
+      result - delivers the requested answer; the agent should report it
       hold   - emits hold music for N ticks, then moves to ``next``
       queue  - emits a queue announcement, then moves to ``next``
       human  - emits a HUMAN event and ends the call
@@ -32,6 +33,7 @@ class SimulatorTransport:
         self.hold_left: int | None = None
         self.done = False
         self.reached_human = False
+        self.reached_goal = False
         self.elapsed_s = 0.0
         self.human_fallback = tree.get("human_fallback") or (
             "transfer" if "transfer" in self.nodes else "human"
@@ -73,6 +75,19 @@ class SimulatorTransport:
             self.current = node["next"]
             return self._emit(Event(EventType.QUEUE, node.get("prompt", "")), QUEUE_SECONDS)
 
+        if kind == "result":
+            self.done = True
+            self.reached_goal = True
+            text = node.get("prompt", "")
+            return self._emit(
+                Event(
+                    EventType.PROMPT,
+                    text,
+                    {"goal_reached": True, "answer": text},
+                ),
+                0.8 + len(text) * 0.12,
+            )
+
         if kind == "human":
             self.done = True
             self.reached_human = True
@@ -109,5 +124,12 @@ class SimulatorTransport:
             self.awaiting_menu = False
             return
 
-        if action.type in (ActionType.HANDOFF, ActionType.END_CALL):
+        if action.type is ActionType.HANDOFF:
+            self.done = True
+
+        if action.type is ActionType.REPORT:
+            self.done = True
+            self.reached_goal = True
+
+        if action.type is ActionType.END_CALL:
             self.done = True

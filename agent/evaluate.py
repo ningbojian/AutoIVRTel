@@ -20,11 +20,14 @@ def evaluate_tree(path: Path, policy_factory) -> dict:
     reasons = [
         record["reason"]
         for record in result.log
-        if record["action_type"] in ("request_human", "handoff", "speak")
+        if record["action_type"] in ("request_human", "handoff", "report", "speak")
     ]
     return {
         "tree": path.stem,
         "name": tree.get("name", path.stem),
+        "goal": result.goal,
+        "goal_reached": result.goal_reached,
+        "result_text": result.result_text,
         "outcome": result.outcome,
         "steps": result.steps,
         "elapsed_s": round(result.elapsed_s, 1),
@@ -34,20 +37,22 @@ def evaluate_tree(path: Path, policy_factory) -> dict:
 
 def render_markdown(rows: list[dict]) -> str:
     lines = [
-        "| IVR 树 | 结果 | 步数 | 模拟时长(s) | 关键动作 |",
-        "|---|---|---|---|---|",
+        "| IVR 树 | 目标 | 结果 | 目标达成 | 步数 | 模拟时长(s) | 关键动作 |",
+        "|---|---|---|---|---|---|---|",
     ]
     for row in rows:
         note = "; ".join(list(dict.fromkeys(row["reasons"]))[:2])
+        reached = "是" if row["goal_reached"] else "否"
         lines.append(
-            f'| {row["tree"]} | {row["outcome"]} | {row["steps"]} | '
-            f'{row["elapsed_s"]:.1f} | {note} |'
+            f'| {row["tree"]} | {row["goal"]} | {row["outcome"]} | {reached} | '
+            f'{row["steps"]} | {row["elapsed_s"]:.1f} | {note} |'
         )
+    reached = sum(1 for row in rows if row["goal_reached"])
     human = sum(1 for row in rows if row["outcome"] == "human")
     total = len(rows) or 1
     lines.append("")
     lines.append(
-        f"到达真人 {human}/{len(rows)}，平均步数 "
+        f"目标达成 {reached}/{len(rows)}（到达真人 {human}/{len(rows)}），平均步数 "
         f"{sum(row['steps'] for row in rows) / total:.1f}，平均模拟时长 "
         f"{sum(row['elapsed_s'] for row in rows) / total:.1f}s"
     )
@@ -67,6 +72,12 @@ def main(argv: list[str] | None = None) -> int:
         "--policy", choices=["rule", "llm"], default="rule", help="decision policy"
     )
     parser.add_argument("--goal", default="转人工", help="call goal")
+    parser.add_argument(
+        "--goal-kind",
+        choices=["auto", "handoff", "query"],
+        default="auto",
+        help="goal type; auto infers from --goal",
+    )
     parser.add_argument("--out", type=Path, help="write a markdown report")
     parser.add_argument("--json", action="store_true", help="print JSON instead of a table")
     args = parser.parse_args(argv)
@@ -77,12 +88,16 @@ def main(argv: list[str] | None = None) -> int:
             from .policy import LLMPolicy
 
             client = OpenAICompatibleClient.from_env()
-            factory = lambda: LLMPolicy(client, goal=args.goal)  # noqa: E731
+            factory = lambda: LLMPolicy(  # noqa: E731
+                client, goal=args.goal, goal_kind=args.goal_kind
+            )
         except RuntimeError as exc:
             print(f"配置错误: {exc}", file=sys.stderr)
             return 2
     else:
-        factory = lambda: RuleBasedPolicy(goal=args.goal)  # noqa: E731
+        factory = lambda: RuleBasedPolicy(  # noqa: E731
+            goal=args.goal, goal_kind=args.goal_kind
+        )
 
     paths = sorted(TREES_DIR.glob("*.json"))
     if not paths:

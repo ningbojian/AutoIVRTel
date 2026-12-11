@@ -8,10 +8,10 @@
 用户在自己手机上、用自己的 SIM 号码发起呼叫。App 在后台完成：
 
 ```
-拨号 → 免提/音频采集 → ASR → 事件 → 决策 → DTMF/TTS/等待 → 真人接起 → 通知用户接管
+拨号 → 免提/音频采集 → ASR → 事件 → 决策 → DTMF/TTS/等待 → 查询结果或真人 → 通知用户
 ```
 
-用户只在真人接听时拿起手机，不需要一直听菜单、按键、等排队。
+用户只需要在有查询结果或真人接听时看手机，不需要一直听菜单、按键、等排队。
 
 ## 与 FlashPhone 的关系
 
@@ -28,10 +28,10 @@
 
 本项目新增：
 
-- IVR 事件提取（菜单文本/选项、等待音乐、排队、真人）；
+- IVR 事件提取（菜单文本/选项、等待音乐、排队、真人、查询答案）；
 - bridge 客户端；
-- 接管 UI 与上下文摘要；
-- 目标配置（转人工 / 查账单 / 改套餐……）。
+- 接管/结果 UI 与上下文摘要；
+- 目标配置（转人工 / 查话费 / 查流量 / 查套餐 / 查账单 / 改套餐……）。
 
 复用代码时保留 Apache-2.0 归属，补 NOTICE；上游通用改进以小型 PR 回馈。
 
@@ -40,18 +40,19 @@
 ```
 CallService（前台服务）
   ├─ AudioCapture ──► ASR ──► EventBuilder ──► BridgeClient ──► Action
-  ├─ ActionExecutor：DTMF / TTS / 等待 / 挂断
+  ├─ ActionExecutor：DTMF / TTS / 等待 / 结果通知 / 挂断
   ├─ Recorder：本地加密录音
-  └─ TakeoverController：通知 + 全屏 Intent + 摘要
+  └─ TakeoverController：通知 + 全屏 Intent + 摘要/结果卡片
 ```
 
 ## 用户可见进度（摘要）
 
 bridge 每次事件都返回 `progress.summary`，执行端必须展示出来，避免黑盒：
 
-- 通知栏/悬浮条：显示“正在按键导航（按 0）”“正在排队：您前面还有3位客户”“正在等待接通人工客服”。
+- 通知栏/悬浮条：显示“正在按键导航（按 0）”“正在排队：您前面还有3位客户”“正在等待接通人工客服”“正在等待查话费结果”。
 - 通话页时间线：最近一次 IVR 播报、按了什么键、当前第几步。
 - 真人接起：`handoff` + 全屏通知，显示 `summary`（包含对方最后一句）并响铃/振动。
+- 查询完成：`report` + 结果通知，显示 `result` 和“已完成「查话费」：……”，可直接展示或朗读。
 - 身份核验：显示“遇到身份核验，已停止自动操作，未输入任何信息，请接管”。
 
 进度文本由决策端确定性生成，不额外调用 LLM，延迟低、零成本。
@@ -65,6 +66,7 @@ bridge 每次事件都返回 `progress.summary`，执行端必须展示出来，
 | `queue` | ASR 关键词：“排队/前面还有/请稍候” | 与等待音乐区分 |
 | `human` | 说话人变化 + 无菜单特征 + “您好/我是” | 不确定时先通知用户确认，避免误判 |
 | `verification` | “请输入 + 身份证/密码/验证码/卡号” | 立即 `meta.verification=true`，策略交接 |
+| `goal_reached` | ASR 文本命中答案模式（余额/流量/套餐 + 数字单位），或 LLM 判断 | 置 `meta.goal_reached=true`、`meta.answer=答案文本`；策略返回 `report` |
 
 ## ASR / TTS 选型
 
@@ -111,6 +113,7 @@ ASR 把通话语音转成文字，TTS 把“转人工”等短句说出来；它
   3. 成为默认拨号器（普通 App 不可行，不采用）。
 - **TTS**：免提播报；播报期间暂停 ASR，避免回声自激。
 - **handoff**：高优先级通知 + 全屏 Intent + 响铃/振动；停止 TTS 和自动按键；展示“现在到哪一步、对方最后说了什么”。
+- **report**：展示/朗读查询结果（`result`），停止自动按键，结束通话；通知里保留目标、结果和步数。
 - **request_human**：优先按 0；没有 0 时语音说“转人工”。
 
 ## 权限（Android 12+）
@@ -143,8 +146,8 @@ iOS App ──WebRTC/SIP──► 云端网关 ──PSTN──► 商家 IVR
 
 ## 里程碑
 
-- **V0 Copilot**：用户自己拨号，App 听免提、提示按哪个键，用户按；显示 `progress.summary`。验证端侧 sherpa-onnx 对 8kHz 通话音频的识别和事件提取。
-- **V1 Auto**：App 拨号、自动 DTMF/语音、排队等待、真人接起通知接管；系统 TTS + 端侧 sherpa-onnx ASR。
+- **V0 Copilot**：用户自己拨号，App 听免提、提示按哪个键，用户按；显示 `progress.summary`。验证端侧 sherpa-onnx 对 8kHz 通话音频的识别、菜单提取和答案提取。
+- **V1 Auto**：App 拨号、自动 DTMF/语音、排队等待、查询结果通知、真人接起通知接管；系统 TTS + 端侧 sherpa-onnx ASR。
 - **V2 云端**：SIP/CPaaS 云端线路，覆盖 iOS 和不能装 App 的用户；需要 B24/备案等合规。
 
 ## 下一步
@@ -153,5 +156,5 @@ iOS App ──WebRTC/SIP──► 云端网关 ──PSTN──► 商家 IVR
 2. 加 `BridgeClient`（OkHttp/HttpURLConnection 均可），跑通 `/calls` 与 `/events`，展示 `progress.summary`。
 3. 接系统 TTS + sherpa-onnx 端侧 ASR（8kHz 重采样、VAD/AEC），跑通 ASR → EventBuilder → bridge 的最小闭环。
 4. 实现无障碍 DTMF，测 3 个机型。
-5. 实现接管通知与摘要卡片。
-6. 用 2 条真实运营商热线做 V0 采集，回流成评测树。
+5. 实现接管/结果通知与摘要卡片。
+6. 用 2 条真实运营商热线做 V0 采集（转人工 + 查话费/流量各一条），回流成评测树。

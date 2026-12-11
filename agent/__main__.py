@@ -13,13 +13,15 @@ from .simulator import SimulatorTransport
 DEFAULT_TREE = Path(__file__).resolve().parent / "trees" / "carrier.json"
 
 
-def build_policy(policy_name: str, goal: str):
+def build_policy(policy_name: str, goal: str, goal_kind: str = "auto"):
     if policy_name == "llm":
         from .llm import OpenAICompatibleClient
         from .policy import LLMPolicy
 
-        return LLMPolicy(OpenAICompatibleClient.from_env(), goal=goal)
-    return RuleBasedPolicy(goal=goal)
+        return LLMPolicy(
+            OpenAICompatibleClient.from_env(), goal=goal, goal_kind=goal_kind
+        )
+    return RuleBasedPolicy(goal=goal, goal_kind=goal_kind)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -32,7 +34,17 @@ def main(argv: list[str] | None = None) -> int:
         description="Run the AutoIVRTel decision engine against a simulated IVR tree.",
     )
     parser.add_argument("--tree", type=Path, default=DEFAULT_TREE, help="IVR tree JSON file")
-    parser.add_argument("--goal", default="转人工", help="call goal, e.g. 转人工")
+    parser.add_argument(
+        "--goal",
+        default="转人工",
+        help="call goal, e.g. 转人工 / 查话费 / 查流量 / 查套餐",
+    )
+    parser.add_argument(
+        "--goal-kind",
+        choices=["auto", "handoff", "query"],
+        default="auto",
+        help="goal type; auto infers from --goal",
+    )
     parser.add_argument(
         "--policy",
         choices=["rule", "llm"],
@@ -44,13 +56,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        policy = build_policy(args.policy, args.goal)
+        policy = build_policy(args.policy, args.goal, args.goal_kind)
     except RuntimeError as exc:
         print(f"配置错误: {exc}", file=sys.stderr)
         return 2
 
     tree = json.loads(args.tree.read_text(encoding="utf-8"))
-    session = Session(SimulatorTransport(tree), policy, max_steps=args.max_steps)
+    session = Session(
+        SimulatorTransport(tree),
+        policy,
+        max_steps=args.max_steps,
+        goal=policy.goal_spec,
+    )
     result = session.run()
 
     if args.policy == "llm":
@@ -60,8 +77,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.json:
         payload = {
+            "goal": result.goal,
+            "goal_reached": result.goal_reached,
             "reached_human": result.reached_human,
             "outcome": result.outcome,
+            "result_text": result.result_text,
             "steps": result.steps,
             "elapsed_s": round(result.elapsed_s, 1),
             "summary": result.summary,
@@ -77,11 +97,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f'[{record["step"]:02d}] {event[:58]:<58} -> {action}  # {record["reason"]}')
         print(f"\n{result.summary}")
         print(
+            f"goal={result.goal} goal_reached={result.goal_reached} "
             f"outcome={result.outcome} reached_human={result.reached_human} "
             f"steps={result.steps} elapsed={result.elapsed_s:.1f}s"
         )
 
-    return 0 if result.outcome == "human" else 1
+    return 0 if result.goal_reached else 1
 
 
 if __name__ == "__main__":

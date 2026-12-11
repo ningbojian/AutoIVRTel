@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .policy import Policy
-from .types import Action, ActionType, Event, EventType
+from .types import Action, ActionType, CallGoal, Event, EventType, GoalKind
 
 
 @dataclass
@@ -15,6 +15,9 @@ class SessionResult:
     outcome: str = "unknown"
     elapsed_s: float = 0.0
     summary: str = ""
+    goal_reached: bool = False
+    result_text: str = ""
+    goal: str = "转人工"
 
 
 class Session:
@@ -24,10 +27,22 @@ class Session:
     Android executor and reuse the exact same policy/logging code.
     """
 
-    def __init__(self, transport=None, policy: Policy | None = None, max_steps: int = 40) -> None:
+    def __init__(
+        self,
+        transport=None,
+        policy: Policy | None = None,
+        max_steps: int = 40,
+        goal: CallGoal | str | None = None,
+    ) -> None:
         self.transport = transport
         self.policy = policy
         self.max_steps = max_steps
+        if isinstance(goal, CallGoal):
+            self.goal = goal
+        elif goal:
+            self.goal = CallGoal.from_text(goal)
+        else:
+            self.goal = getattr(policy, "goal_spec", None) or CallGoal()
         self.history: list[Event] = []
         self.log: list[dict] = []
 
@@ -57,15 +72,31 @@ class Session:
             action = self.step(event)
             self.transport.apply(action)
             steps = step + 1
-            if action.type in (ActionType.HANDOFF, ActionType.END_CALL) or self.transport.done:
+            if action.type in (
+                ActionType.HANDOFF,
+                ActionType.REPORT,
+                ActionType.END_CALL,
+            ) or self.transport.done:
                 break
         return self.result(steps)
 
     def result(self, steps: int | None = None) -> SessionResult:
         if steps is None:
             steps = len(self.log)
-        reached = bool(getattr(self.transport, "reached_human", False)) or any(
+        reached_human = bool(getattr(self.transport, "reached_human", False)) or any(
             event.type is EventType.HUMAN for event in self.history
+        )
+        report = next(
+            (
+                record
+                for record in reversed(self.log)
+                if record["action_type"] == ActionType.REPORT.value
+            ),
+            None,
+        )
+        result_text = report["action_value"] if report else ""
+        goal_reached = report is not None or (
+            self.goal.kind is GoalKind.HANDOFF and reached_human
         )
         handoff_reason = next(
             (
@@ -75,7 +106,9 @@ class Session:
             ),
             "",
         )
-        if reached:
+        if report is not None:
+            outcome = "goal_reached"
+        elif reached_human:
             outcome = "human"
         elif "verification" in handoff_reason:
             outcome = "verification_handoff"
@@ -87,12 +120,15 @@ class Session:
             outcome = "incomplete"
         elapsed_s = float(getattr(self.transport, "elapsed_s", 0.0))
         return SessionResult(
-            reached_human=reached,
+            reached_human=reached_human,
             steps=steps,
             log=list(self.log),
             outcome=outcome,
             elapsed_s=elapsed_s,
-            summary=self._summary_text(outcome, steps, elapsed_s),
+            summary=self._summary_text(outcome, steps, elapsed_s, result_text),
+            goal_reached=goal_reached,
+            result_text=result_text,
+            goal=self.goal.description,
         )
 
     def progress(self) -> dict:
@@ -104,6 +140,10 @@ class Session:
             "step": len(self.log),
             "outcome": result.outcome,
             "summary": result.summary,
+            "goal": self.goal.description,
+            "goal_kind": self.goal.kind.value,
+            "goal_reached": result.goal_reached,
+            "result": result.result_text or None,
             "last_event": (
                 {"type": last_event.type.value, "text": last_event.text}
                 if last_event
@@ -120,12 +160,20 @@ class Session:
             ),
         }
 
-    def _summary_text(self, outcome: str, steps: int, elapsed_s: float) -> str:
+    def _summary_text(
+        self, outcome: str, steps: int, elapsed_s: float, result_text: str = ""
+    ) -> str:
         suffix = f"（第 {steps} 步"
         if elapsed_s:
             suffix += f"，约 {elapsed_s:.0f} 秒"
         suffix += "）"
 
+        if outcome == "goal_reached":
+            detail = result_text[:80].strip()
+            if detail and detail[-1] not in "。！？.!?":
+                detail += "。"
+            prefix = "：" if detail else ""
+            return f"已完成「{self.goal.description}」{prefix}{detail}{suffix}"
         if outcome == "human":
             human_text = next(
                 (
@@ -136,6 +184,11 @@ class Session:
                 "",
             )
             detail = f"对方说：{human_text[:40]}。" if human_text else ""
+            if self.goal.kind is GoalKind.QUERY:
+                return (
+                    f"已转接人工，尚未自动获取到「{self.goal.description}」结果，"
+                    f"请接管并向客服说明。{detail}{suffix}"
+                )
             return f"已到达真人客服，请接管。{detail}{suffix}"
         if outcome == "verification_handoff":
             return f"遇到身份核验，已停止自动操作，未输入任何信息，请接管。{suffix}"
@@ -152,6 +205,8 @@ class Session:
             if last["event_type"] == "queue":
                 return f"正在排队：{last['event_text'][:40]}{suffix}"
             if last["event_type"] == "hold_music":
+                if self.goal.kind is GoalKind.QUERY:
+                    return f"正在等待「{self.goal.description}」查询结果{suffix}"
                 return f"正在等待接通人工客服{suffix}"
             return f"正在等待{suffix}"
         if action == "dtmf":
