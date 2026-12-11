@@ -22,8 +22,8 @@ MVP 做：查询类目标（话费/流量/套餐/账单）+ 转人工 + 有序�
 ## 架构
 
 ```
-┌────────────── Android 执行端（待实现）──────────────┐
-│ 拨号/免提 · 音频采集 · ASR · TTS · DTMF · 通知/接管 │
+┌────────────── Android 执行端（V0 通话副驾）─────────┐
+│ 拨号/免提 · 系统 ASR · 提示/通知（自动 DTMF 在 V1） │
 └───────────────────────┬─────────────────────────────┘
                         │ HTTP JSON（事件/动作/进度摘要）
 ┌───────────────────────▼─────────────────────────────┐
@@ -241,7 +241,8 @@ CLI 退出码以 `goal_reached` 为准：全部目标完成返回 0，否则返�
 - [x] 执行端 HTTP bridge + 协议
 - [x] 进度摘要（bridge/CLI）
 - [x] 运营商首发场景树
-- [ ] Android 执行端（拨号/音频/ASR/TTS/DTMF/通知）
+- [x] Android V0 通话副驾（拨号/免提/系统 ASR/提示/通知，独立仓库）
+- [ ] Android V1 执行端（端上 ASR/TTS、自动 DTMF、通知接管）
 - [ ] 端侧 ASR（sherpa-onnx 中文流式模型 + 8kHz 重采样/准确率评测）
 - [ ] 真实热线采集与评测集
 - [ ] 音频级等待音乐/真人检测
@@ -251,7 +252,7 @@ CLI 退出码以 `goal_reached` 为准：全部目标完成返回 0，否则返�
 
 ## 与 FlashPhone 的关系
 
-执行端计划基于 [FlashPhone](https://github.com/DzsGatsby/FlashPhone)（Apache-2.0）的 fork：<https://github.com/ningbojian/FlashPhone>。已确定走**薄壳 + 独立仓库**路线：Android 执行端放独立仓库（建议名 `AutoIVRTel-Android`），只复用其通话/音频/DTMF/通知能力；本项目聚焦 IVR 导航策略、评估与交接闭环。复用代码时保留 Apache-2.0 归属与 NOTICE；上游通用改进以小型 PR 回馈。
+执行端基于 [FlashPhone](https://github.com/DzsGatsby/FlashPhone)（Apache-2.0）的 fork 做参考：<https://github.com/ningbojian/FlashPhone>。已确定走**薄壳 + 独立仓库**路线：Android 执行端在 <https://github.com/ningbojian/AutoIVRTel-Android>，V0 已实现拨号/免提/系统 ASR/提示/通知，后续复用其通话/音频/DTMF/通知能力；本项目聚焦 IVR 导航策略、评估与交接闭环。复用代码时保留 Apache-2.0 归属与 NOTICE；上游通用改进以小型 PR 回馈。
 
 ## 文档
 
