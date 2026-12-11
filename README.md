@@ -46,7 +46,7 @@ python -m agent                          # 首发场景：运营商热线，规�
 python -m agent --tree agent/trees/bank.json
 python -m agent --tree agent/trees/voice_carrier.json
 python -m agent --json                   # JSON 决策日志 + 摘要
-python -m unittest discover -s tests -v  # 22 个离线测试
+python -m unittest discover -s tests -v  # 24 个离线测试
 ```
 
 评估所有场景：
@@ -73,7 +73,9 @@ python -m agent.evaluate --out reports/evaluation.md
 智谱 GLM-4.7-Flash 是当前免费文本模型（200K 上下文），接口兼容 OpenAI：
 
 ```bash
-# Git Bash
+# Git Bash：复制模板并填入 key（.env 已被 gitignore）
+cp .env.example .env
+# 或直接设置环境变量
 export LLM_API_KEY=你的智谱APIKey
 export LLM_BASE_URL=https://open.bigmodel.cn/api/paas/v4
 export LLM_MODEL=glm-4.7-flash
@@ -82,7 +84,7 @@ python -m agent --policy llm
 python -m agent.evaluate --policy llm
 ```
 
-PowerShell 用 `$env:LLM_API_KEY="..."`。`.env.example` 只是模板，本项目不会自动读取 `.env`。
+PowerShell 用 `$env:LLM_API_KEY="..."`。也可以把配置写到项目根目录 `.env`（参考 `.env.example`），项目会自动读取，且不会覆盖已有环境变量。
 
 - 免费模型有速率/并发限制，具体额度以智谱控制台为准；备选免费模型：`glm-4.5-flash`、`glm-4-flash-250414`。
 - 换其他 OpenAI 兼容服务只需改 `LLM_BASE_URL` / `LLM_MODEL`。
@@ -94,6 +96,8 @@ PowerShell 用 `$env:LLM_API_KEY="..."`。`.env.example` 只是模板，本项�
 - **TTS**（语音合成）：把"转人工"这类短句说出来，用于语音导航。
 
 它们和 LLM 是三类不同的模型。当前建议：**系统自带 TTS（免费）+ 云端 ASR**。智谱 GLM-ASR-2512 约 0.012 元/分钟、GLM-TTS 2 元/万字符，便宜但不是免费；也可用开源本地 ASR（sherpa-onnx / Whisper）做隐私模式。详见 [docs/android-executor.md](docs/android-executor.md)。
+
+注意：sherpa-onnx / Whisper 不是单独安装的 App，而是"运行时库 + 模型文件"，会随我们的 App 打进 APK 或首次启动下载；用户只装我们的 App。代价是包体、内存、电量和低端机延迟，具体见执行端文档的"端侧 ASR 的打包形态"。
 
 ### 执行端 bridge
 
@@ -147,7 +151,7 @@ agent/
   bridge.py      执行端 HTTP bridge
   evaluate.py    全场景评估
   trees/         6 棵示例 IVR 树（虚构菜单，默认运营商）
-tests/           22 个离线测试
+tests/           24 个离线测试
 docs/            执行端方案与 bridge 协议
 REVIEW.md        验收记录：决定、疑问、限制
 ```
@@ -165,7 +169,7 @@ REVIEW.md        验收记录：决定、疑问、限制
 ## 平台支持与 iOS
 
 - **Android（首发）**：在自己的手机和号码上运行，App 负责拨号、免提、ASR/TTS、DTMF、通知接管。免费，但受机型/ROM 的通话音频限制。
-- **iOS（后续，云端模式）**：iOS 不允许第三方 App 读取蜂窝通话音频、发送通话中 DTMF，也不允许跨 App 自动点按，所以"在手机上自动导航"的免费模式在 iOS 上不可行。可行路径是云端桥接：App 发起一通网络电话（WebRTC/SIP）到网关，由网关拨打商家；AI 在云端这通电话上导航，真人接起后把用户桥接进来。代价是需要云线路、按分钟计费，并处理电信合规；商家看到的是服务号码而不是用户号码。
+- **iOS（延期，云端模式）**：iOS 不允许第三方 App 读取蜂窝通话音频、发送通话中 DTMF，也不允许跨 App 自动点按，所以"在手机上自动导航"的免费模式在 iOS 上不可行。可行路径是云端桥接：App 发起一通网络电话（WebRTC/SIP）到网关，由网关拨打商家；AI 在云端这通电话上导航，真人接起后把用户桥接进来。代价是需要云线路、按分钟计费，并处理电信合规；商家看到的是服务号码而不是用户号码。**本阶段先不做，Android V1 之后再排期。**
 - 结论：Android 先做免费端侧模式；iOS 用付费云端模式覆盖，不影响分发，只是成本结构不同。
 
 ## 路线图
@@ -180,12 +184,12 @@ REVIEW.md        验收记录：决定、疑问、限制
 - [ ] 真实热线采集与评测集
 - [ ] 音频级等待音乐/真人检测
 - [ ] 接管 UI（摘要卡片/全屏通知）
-- [ ] iOS 云端模式（WebRTC/SIP + 合规）
+- [ ] iOS 云端模式（WebRTC/SIP + 合规，本阶段延期）
 - [ ] 可选云端模式（SIP/CPaaS）
 
 ## 与 FlashPhone 的关系
 
-执行端计划基于 [FlashPhone](https://github.com/DzsGatsby/FlashPhone)（Apache-2.0）的 fork：<https://github.com/ningbojian/FlashPhone>。已确定走**薄壳**路线：新建一个只复用其通话/音频/DTMF/通知能力的执行端，本项目聚焦 IVR 导航策略、评估与交接闭环。复用代码时保留 Apache-2.0 归属与 NOTICE；上游通用改进以小型 PR 回馈。
+执行端计划基于 [FlashPhone](https://github.com/DzsGatsby/FlashPhone)（Apache-2.0）的 fork：<https://github.com/ningbojian/FlashPhone>。已确定走**薄壳 + 独立仓库**路线：Android 执行端放独立仓库（建议名 `AutoIVRTel-Android`），只复用其通话/音频/DTMF/通知能力；本项目聚焦 IVR 导航策略、评估与交接闭环。复用代码时保留 Apache-2.0 归属与 NOTICE；上游通用改进以小型 PR 回馈。
 
 ## 文档
 

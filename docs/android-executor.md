@@ -80,6 +80,29 @@ ASR 把通话语音转成文字，TTS 把“转人工”等短句说出来；它
 
 注意真实通话是 8kHz 窄带，且免提外放+麦克风回采会混入双方声音，需要 AEC、VAD 和自定义词汇。若做云端 ASR，必须明确告知用户并做 PIPL 评估。
 
+### 端侧 ASR 的打包形态（sherpa-onnx / Whisper）
+
+它们**不是单独安装的 App**，而是“运行时库 + 模型文件”，随我们的 App 一起分发：
+
+```
+用户手机
+┌──────────────────────────────────┐
+│ 我们的 App（APK）                 │
+│  ├─ UI / 通话控制 / DTMF         │
+│  ├─ sherpa-onnx 运行时（so/AAR） │
+│  └─ 中文模型（内置或首次下载）    │
+└──────────────────────────────────┘
+```
+
+- **sherpa-onnx**：C++/ONNX 运行时，提供 Android AAR/Kotlin API；模型是独立 ONNX 文件。可以把小的流式中文模型（几十 MB）放 assets，或首次启动下载。代码 Apache-2.0。
+- **Whisper**：通过 whisper.cpp 或 sherpa-onnx 的 Whisper 支持；模型是 ggml/ONNX 文件，通常更大、更慢，适合离线/批量，不适合低端机实时。
+- **APK 体积**：模型越大包越大，应用商店有体积限制；可用 Play Asset Delivery、动态功能模块或首次下载。
+- **ABI**：至少 `arm64-v8a`；模拟器 x86 另算。
+- **运行成本**：CPU/电量/发热；8kHz 通话音频要重采样；准确率通常低于云端。
+- **许可证**：sherpa-onnx Apache-2.0；Whisper 代码 MIT；模型各自许可证要核对，商用前确认。
+
+**推荐**：V1 用云端 ASR（GLM-ASR-2512），APK 小、准确率高、上线快；V2 再提供可选“本地识别”下载包（sherpa-onnx + 小流式中文模型），作为隐私/离线模式。不默认捆绑 Whisper 大模型。
+
 ## 动作执行
 
 - **DTMF**：Android 公共 API 没有通话中 DTMF。可选：

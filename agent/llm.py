@@ -9,6 +9,7 @@ import json
 import os
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Sequence
 
 from .types import Action, ActionType, Event
@@ -31,6 +32,37 @@ DEFAULT_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
 DEFAULT_MODEL = "glm-4.7-flash"
 
 
+def load_env_file(path: Path | None = None) -> None:
+    """Load simple KEY=VALUE pairs from .env without overriding real env vars."""
+    if path is None:
+        candidates = [
+            Path.cwd() / ".env",
+            Path(__file__).resolve().parents[1] / ".env",
+        ]
+        for candidate in candidates:
+            if candidate.is_file():
+                path = candidate
+                break
+        else:
+            return
+    path = Path(path)
+    if not path.is_file():
+        return
+    for raw_line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key:
+            os.environ.setdefault(key, value)
+
+
 @dataclass
 class LLMConfig:
     api_key: str
@@ -39,8 +71,16 @@ class LLMConfig:
     timeout: float = 20.0
     temperature: float = 0.2
 
+    def __post_init__(self) -> None:
+        if any(ord(char) > 127 for char in self.api_key):
+            raise RuntimeError(
+                "LLM_API_KEY 含非 ASCII 字符，请检查是否误填了中文占位符；"
+                "请填入智谱控制台复制的纯 ASCII key。"
+            )
+
     @classmethod
     def from_env(cls) -> "LLMConfig":
+        load_env_file()
         api_key = (
             os.environ.get("LLM_API_KEY")
             or os.environ.get("ZAI_API_KEY")

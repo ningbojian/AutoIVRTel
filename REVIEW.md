@@ -1,6 +1,6 @@
 # 验收记录 — 2026-12-11（已按你的回答更新）
 
-> 10 分钟版：先跑第八节命令，再看第二、三、四、五节。待你确认的只剩 **Q3 仓库形态** 和 **Q6 语音选型**；其余已按你的回答落地。
+> 10 分钟版：先跑第八节命令，再看第二、三、四、五节。待你确认的只剩 **Q6 语音选型**；Q3 已确认独立仓库，Q8 iOS 本阶段延期。
 
 ## 一、这次完成了什么
 
@@ -8,14 +8,14 @@
 |---|---|---|
 | 决策核心（事件/动作/会话/结果分类） | 完成 | 单测 |
 | 规则策略（人工优先/目标匹配/循环保护/语音菜单） | 完成 | 6 棵示例树 |
-| LLM 策略（OpenAI 兼容 + JSON 校验 + 失败回退 + 重复保护） | 完成，默认智谱免费模型 | Fake client 单测；**未用真实 key 调用** |
+| LLM 策略（OpenAI 兼容 + JSON 校验 + 失败回退 + 重复保护） | 完成，默认智谱免费模型 | Fake client 单测；真实调用待有效 key |
 | 身份核验强制交接 | 完成 | `identity_check` 场景 |
 | 等待/排队/真人事件与模拟时长 | 完成 | `carrier` / `hold_long` 场景 |
 | 实时进度摘要 | 完成 | CLI + bridge 每次事件返回 |
 | 评估器（到达率/步数/时长/关键动作） | 完成 | `python -m agent.evaluate` |
 | 执行端 HTTP bridge + 协议 | 完成 | BridgeSession 单测 + 实际 HTTP 请求 |
 | 示例 IVR 树 6 棵（默认运营商） | 完成 | 全部跑通 |
-| 测试 | 22 个，全部离线通过 | `python -m unittest discover -s tests -v` |
+| 测试 | 24 个，全部离线通过 | `python -m unittest discover -s tests -v` |
 | Android 执行端 | **未实现，只有方案** | `docs/android-executor.md` |
 | iOS | **端侧不可行；云端模式已写方案** | README / docs |
 
@@ -39,12 +39,12 @@
 |---|---|---|
 | Q1 | 智谱免费版 | 默认模型改为 **GLM-4.7-Flash**（免费文本模型，200K 上下文），base_url `https://open.bigmodel.cn/api/paas/v4/`；`.env.example`、`agent/llm.py` 默认值已更新 |
 | Q2 | 用我推荐的 | **薄壳**：只复用 FlashPhone 的通话/音频/DTMF/通知，不直接改它的产品逻辑；README/docs 已更新 |
-| Q3 | 问两种仓库形态的区别 | 见第三节；我推荐**独立仓库**，待你确认 |
+| Q3 | 用独立仓库（已确认） | 见第三节；Android 执行端将放独立仓库（建议名 `AutoIVRTel-Android`），开始搭薄壳时创建 |
 | Q4 | 运营商首发，银行也恼火 | 新增 `carrier.json` 并设为默认；`bank.json` 保留为第二场景 |
 | Q5 | 名字先定 AutoIVRTel | 保持不变，以后再改 |
 | Q6 | ASR/TTS 是什么、有没有免费 | 见第四节；建议系统 TTS + 云端 ASR，待你确认 |
 | Q7 | 需要显示摘要 | 已实现：bridge 每次事件返回 `progress.summary`，完成后返回 `summary`；CLI 也会打印 |
-| Q8 | iOS 为什么做不了、影响分发 | 见第五节；Android 端侧免费，iOS 走云端付费模式 |
+| Q8 | iOS 先延期 | 见第五节；Android 端侧免费先做，iOS 云端付费模式延期到 Android V1 之后 |
 
 ### Q1 补充：智谱免费版怎么用
 
@@ -63,9 +63,11 @@ export LLM_MODEL=glm-4.7-flash
 python -m agent --policy llm
 ```
 
+也可以把这三行写到项目根目录 `.env`，项目会自动读取（`.env` 已被 gitignore，不会提交）。
+
 注意：免费模型有速率/并发限制，具体额度以智谱控制台为准；模型名可能随版本调整，若 `glm-4.7-flash` 不可用就换 `glm-4.5-flash`。ASR/TTS 不属于免费文本模型，见第四节。
 
-## 三、Q3：单仓库 vs 独立仓库
+## 三、Q3：单仓库 vs 独立仓库（已确认：独立仓库）
 
 | | 单仓库（monorepo） | 独立仓库（推荐） |
 |---|---|---|
@@ -80,7 +82,9 @@ python -m agent --policy llm
 
 如果你更想要"一个仓库一把梭"，monorepo 也能做，只是以后拆的时候要花一次迁移成本。
 
-## 四、Q6：ASR 和 TTS 是什么、免费吗
+你已确认：**独立仓库**。Android 仓建议命名 `AutoIVRTel-Android`，开始搭薄壳时创建。
+
+## 四、Q6：ASR 和 TTS 是什么、免费吗（待你确认 V1 选型）
 
 - **ASR**（Automatic Speech Recognition，语音识别）：语音 → 文字。用来"听懂"IVR 菜单。
 - **TTS**（Text-to-Speech，语音合成）：文字 → 语音。用来在语音菜单里说"转人工"。
@@ -95,6 +99,29 @@ python -m agent --policy llm
 | 智谱 GLM-TTS | 2 元/万字符 | 音质好、支持流式 | 不是免费；MVP 不需要 |
 
 **建议**：V1 用 **系统 TTS（免费）+ 云端 ASR（GLM-ASR-2512）**，并明确告知用户"通话音频会发送到云端做识别"；V2 再加本地 ASR 隐私模式。真实通话是 8kHz 窄带，且免提外放+麦克风回采会有回声，需要 AEC 和自定义词汇（运营商名称、套餐名）。
+
+### 端侧 ASR 的打包形态（sherpa-onnx / Whisper）
+
+它们不是单独安装的 App，而是"运行时库 + 模型文件"，随我们的 App 一起分发：
+
+```
+用户手机
+┌──────────────────────────────────┐
+│ 我们的 App（APK）                 │
+│  ├─ UI / 通话控制 / DTMF         │
+│  ├─ sherpa-onnx 运行时（so/AAR） │
+│  └─ 中文模型（内置或首次下载）    │
+└──────────────────────────────────┘
+```
+
+- **sherpa-onnx**：C++/ONNX 运行时，Android AAR/Kotlin API；模型是独立 ONNX 文件，可内置小的流式中文模型（几十 MB）或首次启动下载。代码 Apache-2.0。
+- **Whisper**：通过 whisper.cpp 或 sherpa-onnx 的 Whisper 支持；模型更大、更慢，适合离线/批量，不适合低端机实时。
+- **包体**：模型越大 APK 越大；应用商店有体积限制，可用 Play Asset Delivery、动态功能模块或首次下载。
+- **ABI**：至少 `arm64-v8a`；模拟器 x86 另算。
+- **成本**：CPU/电量/发热；8kHz 通话音频要重采样；准确率通常低于云端。
+- **许可证**：sherpa-onnx Apache-2.0；Whisper 代码 MIT；模型各自许可证要核对，商用前确认。
+
+**推荐**：V1 云端 ASR（APK 小、准确率高、上线快）；V2 再提供可选"本地识别"下载包（sherpa-onnx + 小流式中文模型）。不默认捆绑 Whisper 大模型。
 
 ## 五、Q8：iOS 为什么现在做不了、怎么覆盖
 
@@ -121,6 +148,8 @@ iOS App ──WebRTC/SIP──► 云端网关 ──PSTN──► 商家 IVR
 
 代价：云线路按分钟计费、需要云端基础设施、国内要处理 B24/备案等电信合规；银行/运营商的实名核验可能更早触发交接。**分发影响**：Android 用免费端侧模式，iOS 用付费云端模式，不会没有 iOS 版本，只是成本结构不同。建议 Android V1 跑通后再做云端。
 
+**你已确认：iOS 本阶段延期，先做 Android 端侧。**
+
 ## 六、我替你做的决定（更新）
 
 - **D1** 零运行时依赖，LLM 用标准库 `urllib` 调 OpenAI 兼容接口。
@@ -138,11 +167,12 @@ iOS App ──WebRTC/SIP──► 云端网关 ──PSTN──► 商家 IVR
 - **D13** 进度摘要用确定性模板，不调用 LLM，保证实时且零成本；以后可加 LLM 润色。
 - **D14** bridge 每次事件返回 `progress`，完成时返回 `summary`，执行端直接展示。
 - **D15** iOS 方案记录为云端模式，本阶段不实现。
+- **D16** 仓库形态：独立仓库；Android 执行端放 `AutoIVRTel-Android`，与决策端分开。
 
 ## 七、已知问题/限制
 
 - **I1** Android 执行端未编译、未真机验证；没有 Android SDK/设备。
-- **I2** LLM 客户端未用真实 key 调用过；免费模型速率限制未知；模型名可能变动。
+- **I2** LLM 客户端未用真实 key 调用过；免费模型速率限制未知；模型名可能变动。尝试用你填的 key 调用时发现是中文占位符（24 字符中 19 个非 ASCII），请求未发出；已加非 ASCII 校验。请把真实 key 放到 `.env`。
 - **I3** 等待音乐/排队/真人是事件级模拟，不是音频分类。
 - **I4** 模拟时长不是实测。
 - **I5** 真实 IVR 菜单千变万化，规则策略只是 baseline。
@@ -155,15 +185,16 @@ iOS App ──WebRTC/SIP──► 云端网关 ──PSTN──► 商家 IVR
 - **I12** GitHub 组织 OAuth 限制仍在；PAT 约 30 天过期（约 2027-01-10）。
 - **I13** ego-browser 有新版本，按技能要求需你批准后才升级。
 - **I14** ASR/TTS 不是免费文本模型；云端 ASR 涉及音频上传、隐私和 8kHz/AEC 问题。
-- **I15** iOS 端侧不可行；云端模式有线路成本和 B24/备案合规成本。
+- **I15** iOS 端侧不可行；云端模式有线路成本和 B24/备案合规成本；本阶段延期。
 - **I16** 免费 LLM 模型可能限流或下线，需要监控并保留备选模型。
+- **I17** 端侧 ASR 会把运行时和模型打进 APK 或首次下载，包体/内存/电量/低端机延迟需实测；V1 先用云端 ASR 规避。
 
 ## 八、明天验收命令（约 10 分钟）
 
 ```bash
 cd C:/Users/Lenovo/Desktop/job/repos/AutoIVRTel
 
-# 1) 22 个离线测试
+# 1) 24 个离线测试
 python -m unittest discover -s tests -v
 
 # 2) 默认运营商场景：到达真人 + 摘要
@@ -197,13 +228,13 @@ python -m agent.evaluate --policy llm
 
 ## 九、如果只做三件事（我的优先级）
 
-1. **确认 Q3/Q6**，然后搭 Android 薄壳：拨号 + 免提 + 系统 TTS + 云端 ASR + 无障碍 DTMF + 真人接管通知。
+1. **确认 Q6（V1 先用云端 ASR）**，创建独立 Android 仓库（`AutoIVRTel-Android`）并搭薄壳：拨号 + 免提 + 系统 TTS + 云端 ASR + 无障碍 DTMF + 真人接管通知。
 2. **真实运营商热线**，用 Copilot 模式（用户拨号、AI 只提示）跑通，再切自动。
 3. **采集 20 条真实 IVR 菜单**，建评测集，量化到达率、步数和真实等待时长。
 
 ## 十、本次明确没做
 
-Android 执行端代码、真实 LLM 调用、真实热线、音频级状态检测、iOS 云端模式、公网部署、App 备案/上架、商标查询。
+Android 执行端代码、真实 LLM 调用（key 尚未正确填入）、真实热线、音频级状态检测、iOS 云端模式（延期）、公网部署、App 备案/上架、商标查询。
 
 ## 参考
 
