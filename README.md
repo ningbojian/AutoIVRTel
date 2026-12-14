@@ -52,7 +52,7 @@ python -m agent --goal "查话费 → 查流量 → 转人工"    # 也可用箭
 python -m agent --tree agent/trees/bank.json --goal 查账单
 python -m agent --tree agent/trees/voice_carrier.json --goal 查流量
 python -m agent --json                   # JSON 决策日志 + 摘要
-python -m unittest discover -s tests -v  # 90 个离线测试
+python -m unittest discover -s tests -v  # 109 个离线测试
 ```
 
 评估所有场景（按目标链）：
@@ -160,6 +160,27 @@ curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
 
 完整协议见 [docs/bridge-protocol.md](docs/bridge-protocol.md)。
 
+### 语音任务入口（先说话，再拨号）
+
+`POST /intake` 把用户自然语言转成有序目标：意图明确就直接 ready；缺信息就用带编号的追问/选项让用户显式选择；高风险操作必须确认。
+
+```bash
+curl -s -X POST http://127.0.0.1:8765/intake \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"帮我查流量"}'
+# {"intake_id":"...","reply":"您想查哪个月的流量？1 当月，2 上月。","options":[...],
+#  "intents":["查流量"],"goals":[],"missing_slots":["month"],"ready":false,...}
+
+curl -s -X POST http://127.0.0.1:8765/intake \
+  -H 'Content-Type: application/json' \
+  -d '{"intake_id":"...","text":"当月"}'
+# {"ready":true,"goals":["查流量"],"summary":"查流量",...}
+```
+
+- 支持：`查话费` / `查套餐`（立即 ready）、`查流量` / `查账单`（追问月份）、`转人工`、链式说法（如`查话费然后转人工`）、`取消套餐` 等高风险操作（追问业务对象 + 明确确认，确认后只转人工）。
+- `ready=true` 后把 `goals` 传给 `POST /calls` 即可开始通话。`POST /calls` 直接传目标的方式仍然可用。
+- Android App 的主界面已接入这个接口：TTS 播报回复、麦克风语音输入、编号选项按钮；识别到目标后自动填入通话目标。
+
 每次推送事件都会返回 `progress`，可以直接显示给用户：
 
 ```json
@@ -202,13 +223,14 @@ curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
 agent/
   types.py       事件/动作/目标
   policy.py      规则策略 + LLM 策略（含回退）
+  intake.py      自然语言意图对话/槽位补全/高风险确认（语音任务入口）
   llm.py         OpenAI 兼容客户端与 JSON 动作解析
   simulator.py   JSON IVR 树模拟器（菜单/核验/结果/等待/排队/真人）
   session.py     事件 → 策略 → 动作，日志/结果分类/进度摘要
   bridge.py      执行端 HTTP bridge
   evaluate.py    全场景评估
   trees/         6 棵示例 IVR 树（虚构菜单，默认运营商）
-tests/           90 个离线测试
+tests/           109 个离线测试
 docs/            执行端方案与 bridge 协议
 REVIEW.md        验收记录：决定、疑问、限制
 ```

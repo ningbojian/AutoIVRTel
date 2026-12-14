@@ -14,6 +14,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .intake import IntakeSession
 from .policy import RuleBasedPolicy
 from .session import Session
 from .text_understanding import is_voice_prompt, parse_menu_options
@@ -107,6 +108,7 @@ class BridgeSession:
 
 class BridgeHandler(BaseHTTPRequestHandler):
     sessions: dict[str, BridgeSession] = {}
+    intake_sessions: dict[str, IntakeSession] = {}
     policy_factory = staticmethod(
         lambda goal, goal_kind=None: RuleBasedPolicy(
             goal=goal, goal_kind=goal_kind
@@ -151,6 +153,25 @@ class BridgeHandler(BaseHTTPRequestHandler):
             payload = self._read_json()
         except json.JSONDecodeError:
             self._send(400, {"error": "invalid JSON body"})
+            return
+
+        if self.path == "/intake":
+            text = payload.get("text")
+            if not isinstance(text, str) or not text.strip():
+                self._send(400, {"error": "text is required"})
+                return
+            intake_id = payload.get("intake_id")
+            if intake_id is not None and str(intake_id) != "":
+                key = str(intake_id)
+                intake = self.intake_sessions.get(key)
+                if intake is None:
+                    self._send(404, {"error": "intake not found"})
+                    return
+            else:
+                key = uuid.uuid4().hex
+                intake = IntakeSession()
+                self.intake_sessions[key] = intake
+            self._send(200, {"intake_id": key, **intake.handle(text)})
             return
 
         if self.path == "/calls":
@@ -207,6 +228,13 @@ class BridgeHandler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_DELETE(self) -> None:  # noqa: N802
+        if self.path.startswith("/intake/"):
+            intake_id = self.path.split("/")[2]
+            if self.intake_sessions.pop(intake_id, None) is None:
+                self._send(404, {"error": "intake not found"})
+                return
+            self._send(204)
+            return
         if self.path.startswith("/calls/"):
             call_id = self.path.split("/")[2]
             if self.sessions.pop(call_id, None) is None:

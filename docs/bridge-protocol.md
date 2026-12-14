@@ -8,6 +8,8 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/health` | 健康检查，返回 `{"ok": true, "calls": N}` |
+| POST | `/intake` | 通话前的意图对话：发送用户自然语言，返回回复、编号选项和就绪后的 `goals` |
+| DELETE | `/intake/{id}` | 删除意图对话会话 |
 | POST | `/calls` | 创建通话会话，body `{"goal": "转人工", "goal_kind": "handoff"}` 或 `{"goals": ["查话费", "转人工"]}` |
 | POST | `/calls/{id}/events` | 推送一个事件，同步返回一个动作 |
 | GET | `/calls/{id}` | 查询会话摘要 |
@@ -69,6 +71,65 @@ curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
 ```
 
 响应顶层的 `elapsed_ms` 是本次决策耗时（毫秒，bridge 内部从解析事件到产出动作，可直接用于端上延迟统计）；`decision_source` 是决策来源：`goal`（查询目标达成）/ `deterministic`（等待/核验/真人/挂断等确定性规则）/ `repeat`（菜单重复保护）/ `rule`（菜单规则或快路径）/ `cache`（LLM 决策缓存）/ `llm` / `fallback`（LLM 失败或超时后回退规则）。
+
+## 意图对话（intake，通话前）
+
+执行端可以先用 `/intake` 把用户自然语言转成有序目标；`ready=true` 时再把 `goals` 传给 `POST /calls`。首次请求不带 `intake_id` 会创建会话，后续请求带上返回的 `intake_id`。
+
+```bash
+curl -s -X POST http://127.0.0.1:8765/intake \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"帮我查流量"}'
+# 200 {
+#   "intake_id": "abc123",
+#   "reply": "您想查哪个月的流量？1 当月，2 上月。",
+#   "options": [{"value": "当月", "label": "1 当月"}, {"value": "上月", "label": "2 上月"}],
+#   "intents": ["查流量"],
+#   "goals": [],
+#   "filled_slots": {},
+#   "missing_slots": ["month"],
+#   "ready": false,
+#   "risk": "low",
+#   "requires_confirmation": false,
+#   "expected_fields": ["剩余流量"],
+#   "summary": ""
+# }
+
+curl -s -X POST http://127.0.0.1:8765/intake \
+  -H 'Content-Type: application/json' \
+  -d '{"intake_id":"abc123","text":"当月"}'
+# 200 { "intake_id": "abc123", "reply": "好的，查流量。可以开始通话。",
+#       "options": [], "intents": ["查流量"], "goals": ["查流量"],
+#       "filled_slots": {"month": "当月"}, "missing_slots": [],
+#       "ready": true, "risk": "low", "requires_confirmation": false,
+#       "expected_fields": ["剩余流量"], "summary": "查流量" }
+```
+
+字段：
+
+| 字段 | 说明 |
+|---|---|
+| `intake_id` | bridge 端对话会话 ID；同一对话后续请求原样带回 |
+| `reply` | 给用户的回复（含编号选项，适合 TTS 播报和屏幕显示） |
+| `options` | `[{"value","label"}]` 编号选项；用户可以说编号、标签或直接发 `value` 文本 |
+| `intents` | 识别出的意图标签，例如 `["查话费","转人工"]` |
+| `goals` | 就绪后可传给 `POST /calls` 的有序目标；未就绪为 `[]` |
+| `filled_slots` / `missing_slots` | 已填/仍缺的槽位，例如 `month`、`confirmation`、`target` |
+| `ready` | 是否可以开始通话 |
+| `risk` | `low` / `high`；业务办理、取消、变更、投诉、充值等为 `high` |
+| `requires_confirmation` | 高风险操作必须由用户明确确认（发送 `确认`/`取消` 或 `1`/`2`） |
+| `expected_fields` | 期望从通话中拿到的结果字段，例如 `话费余额`、`剩余流量` |
+| `summary` | 就绪时的人类可读计划摘要，例如 `查话费 → 转人工` |
+
+当前支持的说法：
+
+- 明确查询：`查话费`（无槽位，立即 ready）、`查套餐`（无槽位）、`查流量` / `查账单`（追问月份，支持`当月`、`上月`或`N月`）。
+- 歧义输入：`帮我查一下` 等返回 5 个编号选项（查话费/查流量/查套餐/查账单/转人工）。
+- 转人工：`转人工` 立即 ready；支持链式说法，如`查话费然后转人工`。
+- 高风险操作：`取消套餐`、`办理流量包`等需要业务对象和明确确认；确认后 `goals` 只有 `["转人工"]`，由真人和用户完成最终办理，AI 不自行执行。
+- 身份核验/密码/验证码仍按通话中规则处理，不在意图对话里收集。
+
+对话会话保存在 bridge 进程内存，重启即丢失；不需要时可用 `DELETE /intake/{id}` 删除。`POST /calls` 仍然可以直接传 `goal`/`goals`，`/intake` 是可选的语音/文字入口。
 
 ## 事件
 

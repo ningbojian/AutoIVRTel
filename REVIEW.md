@@ -18,8 +18,9 @@
 | 执行端 HTTP bridge + 协议 | 完成 | BridgeSession 单测 + 实际 HTTP 请求 |
 | 自由文本菜单/结果解析（无 meta 时） | 完成，启发式 | 单测 + 纯文本链路测试 |
 | 示例 IVR 树 6 棵（默认运营商） | 完成 | 全部跑通 |
-| 测试 | 90 个，全部离线通过 | `python -m unittest discover -s tests -v` |
-| Android 执行端 | **V0 通话副驾已完成**（独立仓库）：拨号/免提/系统 ASR/提示/通知/手动确认人工/4 个模拟通话场景；自动 DTMF 与端上 ASR 未实现 | 编译通过；模拟场景已对 bridge 验证；待真机验证 |
+| 测试 | 109 个，全部离线通过 | `python -m unittest discover -s tests -v` |
+| 自然语言任务入口（意图/槽位/高风险确认） | 完成，规则启发式 | `agent/intake.py` + `/intake` + 单测 |
+| Android 执行端 | **V0 通话副驾 + 语音助手入口**（独立仓库）：拨号/免提/系统 ASR/提示/通知/手动确认人工/4 个模拟通话场景/语音模拟/语音任务入口（TTS 播报、麦克风输入、编号选项、槽位追问）；自动 DTMF 与端上 ASR 未实现 | 编译通过；模拟场景已对 bridge 验证；待真机验证 |
 | iOS | **端侧不可行；云端模式已写方案** | README / docs |
 
 当前评估结果：
@@ -249,6 +250,7 @@ iOS App ──WebRTC/SIP──► 云端网关 ──PSTN──► 商家 IVR
 - **D23** LLM 只能选菜单动作（`dtmf` / `speak` / `request_human` / `wait`）；`report` / `handoff` / `end_call` 由确定性规则产生。handoff 目标下如果菜单直接提供人工入口，LLM 选无关选项会被规则纠正。
 
 - **D24** 延迟优化：`text_understanding.is_wait_prompt` 识别等待/转接/排队播报并直接 `wait`；`RuleBasedPolicy.confident_menu_action` 为明确菜单提供零延迟快路径；`LLMPolicy` 增加决策缓存（上限 256 条，bridge 进程内跨会话共享）；LLM 客户端加硬实时预算（单次请求 2.5s / 一次决策总预算 3.0s，`LLM_TIMEOUT` / `LLM_TOTAL_TIMEOUT` 可调），超时或报错中止并回退规则；bridge 响应增加 `elapsed_ms` 和 `decision_source`。
+- **D25** 新增通话前意图对话 `agent/intake.py` 与 `POST /intake`：用户自然语言 → 意图/槽位/确认 → 有序 `goals`。明确查询（查话费/查套餐）直接 ready；查流量/查账单追问月份；歧义输入给编号选项；支持链式目标；`取消/办理/变更/投诉`等高风险操作必须补业务对象并明确确认，确认后只生成 `["转人工"]`，不自行执行。Android 主界面接入 `/intake`，提供 TTS 播报、麦克风输入和选项按钮，ready 后自动填入通话目标。该入口是规则启发式，不替代 `POST /calls` 的直接目标传入。
 
 ## 七、已知问题/限制
 
@@ -276,13 +278,14 @@ iOS App ──WebRTC/SIP──► 云端网关 ──PSTN──► 商家 IVR
 - **I22** 目标链目前在模拟树里验证（`carrier`/`bank`/`voice_carrier` 增加了查询后菜单）；真实热线是否有“查询后返回主菜单/转人工”的入口、以及 DTMF 是否仍有效，需要真实采集验证。
 - **I23** Android V0 尚未做真实电话验证：系统语音识别在通话中是否可用、免提回声、厂商后台限制都因机型而异；真人接通由用户点「已接通人工」后发送 `human` 事件，暂不能自动检测。App 内置 4 个模拟通话（运营商查话费→转人工、查话费→查流量、银行查账单→转人工、身份核验停止），可在真机上不拨号测试界面、通知和 bridge 决策；另有「语音模拟」模式用系统 TTS 播报、麦克风+系统 ASR 识别并回传 bridge，可测真实音频→文字→决策链路和各段耗时；模拟模式不能替代真实通话验证。
 - **I24** 延迟只做了决策端离线验证：还没有真机真实通话的端到端延迟数据（可用 Android 语音模拟先测）；LLM 超时回退规则会牺牲少量导航准确率；决策缓存只在同一 bridge 进程内有效，重启即丢失。
+- **I25** 意图对话目前是规则启发式，覆盖固定几类查询/转人工/高风险操作和有限的槽位（月份、业务对象），复杂口语、方言、多个不同查询的槽位组合可能识别不到或需要合并处理；高风险确认后只转人工，不会自动完成办理；真实通话仍不会自动 DTMF，Android 语音输入在降噪/回声环境下需真机验证。
 
 ## 八、验收命令（约 10 分钟）
 
 ```bash
 cd C:/Users/Lenovo/Desktop/job/repos/AutoIVRTel
 
-# 1) 90 个离线测试
+# 1) 109 个离线测试
 python -m unittest discover -s tests -v
 
 # 2) 默认运营商场景：到达真人 + 摘要
