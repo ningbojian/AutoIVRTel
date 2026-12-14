@@ -19,6 +19,18 @@ _ANSWER_VALUE = re.compile(
     re.IGNORECASE,
 )
 _VOICE_HINTS = ("请说", "您可以说", "请讲", "说出")
+_WAIT_HINTS = (
+    "请稍候",
+    "请稍等",
+    "不要挂机",
+    "请勿挂机",
+    "请勿挂断",
+    "请不要挂断",
+    "正在为您转接",
+    "正在转接",
+    "正在排队",
+    "等待音乐",
+)
 _LABEL_PREFIXES = ("如需", "如果需要", "需要", "请", "直接", "可", "想要", "要")
 
 
@@ -50,6 +62,11 @@ def parse_menu_options(text: str) -> list[dict]:
 
 def is_voice_prompt(text: str) -> bool:
     return any(hint in (text or "") for hint in _VOICE_HINTS)
+
+
+def is_wait_prompt(text: str) -> bool:
+    """True for hold/transfer/queue messages that need no decision."""
+    return any(hint in (text or "") for hint in _WAIT_HINTS)
 
 
 def extract_answer(text: str, goal: CallGoal) -> str:

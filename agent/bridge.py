@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -65,8 +66,10 @@ class BridgeSession:
     def push(self, payload: dict) -> dict:
         if self.done:
             raise ValueError("call already finished")
+        start = time.perf_counter()
         event = event_from_payload(payload)
         action = self.session.step(event)
+        elapsed_ms = round((time.perf_counter() - start) * 1000, 1)
         self.done = self.session.finished
         response = {
             "action": {
@@ -75,6 +78,10 @@ class BridgeSession:
                 "reason": action.reason,
             },
             "done": self.done,
+            "elapsed_ms": elapsed_ms,
+            "decision_source": getattr(
+                self.session.policy, "last_decision_source", None
+            ),
             "progress": self.session.progress(),
             "summary": None,
         }
@@ -233,9 +240,13 @@ def main(argv: list[str] | None = None) -> int:
             from .policy import LLMPolicy
 
             client = OpenAICompatibleClient.from_env()
+            decision_cache: dict = {}
             BridgeHandler.policy_factory = staticmethod(
                 lambda goal, goal_kind=None: LLMPolicy(
-                    client, goal=goal, goal_kind=goal_kind
+                    client,
+                    goal=goal,
+                    goal_kind=goal_kind,
+                    cache=decision_cache,
                 )
             )
         except RuntimeError as exc:

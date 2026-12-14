@@ -43,6 +43,7 @@ class MockScenarioTests(unittest.TestCase):
             "0",
         )
         waiting = bridge.push(prompt("正在为您转接人工客服，请稍候。"))
+        self.assertEqual(waiting["action"]["type"], "wait")
         self.assertFalse(waiting["done"])
         done = bridge.push(human("您好，客服为您服务，请问有什么可以帮您？"))
         self.assertTrue(done["done"])

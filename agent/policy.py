@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Protocol, Sequence
 
-from .text_understanding import extract_answer
+from .text_understanding import extract_answer, is_wait_prompt
 from .types import (
     HUMAN_KEYWORDS,
     Action,
@@ -62,6 +62,12 @@ def deterministic_action(event: Event) -> Action | None:
         return Action(ActionType.HANDOFF, reason="human picked up")
     if is_verification_prompt(event):
         return Action(ActionType.HANDOFF, reason="identity verification required")
+    if (
+        event.type is EventType.PROMPT
+        and not event.meta.get("options")
+        and is_wait_prompt(event.text)
+    ):
+        return Action(ActionType.WAIT, reason="wait prompt")
     if event.type is EventType.USER_TAKEOVER:
         return Action(ActionType.END_CALL, reason="user took over")
     if event.type is EventType.CALL_ENDED:
@@ -90,6 +96,7 @@ class RuleBasedPolicy:
         self.max_repeats = max_repeats
         self._last_prompt = ""
         self._repeat_count = 0
+        self.last_decision_source = ""
 
     def set_goal(self, goal: CallGoal) -> None:
         self.goal_spec = goal
@@ -100,9 +107,11 @@ class RuleBasedPolicy:
     def decide(self, event: Event, history: Sequence[Event]) -> Action:
         action = goal_action(event, self.goal_spec)
         if action is not None:
+            self.last_decision_source = "goal"
             return action
         action = deterministic_action(event)
         if action is not None:
+            self.last_decision_source = "deterministic"
             return action
 
         if event.text == self._last_prompt:
@@ -112,20 +121,79 @@ class RuleBasedPolicy:
             self._repeat_count = 0
 
         if self._repeat_count >= self.max_repeats:
+            self.last_decision_source = "repeat"
             return Action(ActionType.REQUEST_HUMAN, reason="menu repeated")
 
         if event.meta.get("voice"):
+            self.last_decision_source = "rule"
             return Action(ActionType.SPEAK, value=self.goal, reason="voice menu")
 
         options = event.meta.get("options", [])
         best = self._best_option(options)
         if best is not None:
+            self.last_decision_source = "rule"
             return Action(
                 ActionType.DTMF,
                 value=str(best["digit"]),
                 reason=self._reason(best),
             )
+        self.last_decision_source = "rule"
         return Action(ActionType.REQUEST_HUMAN, reason="no actionable option")
+
+    def confident_menu_action(self, event: Event) -> Action | None:
+        """Zero-latency fast path: only act when the menu clearly matches.
+
+        Returns ``None`` when the menu is ambiguous or needs free-text/LLM
+        reasoning, so callers can fall through to the LLM.
+        """
+        if event.type is not EventType.PROMPT:
+            return None
+        if event.meta.get("voice"):
+            return None
+        options = event.meta.get("options") or []
+        if not options:
+            return None
+        if self.goal_spec.kind is GoalKind.HANDOFF:
+            human = [option for option in options if self._is_human_option(option)]
+            if human:
+                chosen = human[0]
+                return Action(
+                    ActionType.DTMF,
+                    value=str(chosen["digit"]),
+                    reason=self._reason(chosen),
+                )
+            matches = [
+                option for option in options if self._has_goal_keyword(option)
+            ]
+            if len(matches) == 1:
+                chosen = matches[0]
+                return Action(
+                    ActionType.DTMF,
+                    value=str(chosen["digit"]),
+                    reason=self._reason(chosen),
+                )
+            return None
+        matches = [
+            option
+            for option in options
+            if not self._is_human_option(option) and self._has_goal_keyword(option)
+        ]
+        if len(matches) == 1:
+            chosen = matches[0]
+            return Action(
+                ActionType.DTMF,
+                value=str(chosen["digit"]),
+                reason=self._reason(chosen),
+            )
+        return None
+
+    def _is_human_option(self, option: dict) -> bool:
+        label = str(option.get("label", "")).lower()
+        return any(keyword in label for keyword in HUMAN_KEYWORDS)
+
+    def _has_goal_keyword(self, option: dict) -> bool:
+        label = str(option.get("label", "")).lower()
+        return any(keyword.lower() in label for keyword in self.goal_spec.keywords)
 
     def _best_option(self, options: Sequence[dict]) -> dict | None:
         best: dict | None = None
@@ -189,6 +257,7 @@ class LLMPolicy:
         history_limit: int = 6,
         max_repeats: int = 3,
         goal_kind: GoalKind | str | None = None,
+        cache: dict | None = None,
     ) -> None:
         self.client = client
         self.goal_spec = CallGoal.from_text(goal, goal_kind)
@@ -198,6 +267,8 @@ class LLMPolicy:
         )
         self.history_limit = history_limit
         self.max_repeats = max_repeats
+        self.cache = cache if cache is not None else {}
+        self.last_decision_source = ""
         self._last_prompt = ""
         self._repeat_count = 0
 
@@ -213,9 +284,11 @@ class LLMPolicy:
     def decide(self, event: Event, history: Sequence[Event]) -> Action:
         action = goal_action(event, self.goal_spec)
         if action is not None:
+            self.last_decision_source = "goal"
             return action
         action = deterministic_action(event)
         if action is not None:
+            self.last_decision_source = "deterministic"
             return action
 
         if event.text == self._last_prompt:
@@ -224,7 +297,18 @@ class LLMPolicy:
             self._last_prompt = event.text
             self._repeat_count = 0
         if self._repeat_count >= self.max_repeats:
+            self.last_decision_source = "repeat"
             return Action(ActionType.REQUEST_HUMAN, reason="menu repeated")
+
+        fast = self.fallback.confident_menu_action(event)
+        if fast is not None:
+            self.last_decision_source = "rule"
+            return fast
+
+        key = self._cache_key(event)
+        if key is not None and key in self.cache:
+            self.last_decision_source = "cache"
+            return self.cache[key]
 
         try:
             action = self.client.decide(
@@ -234,8 +318,41 @@ class LLMPolicy:
                 goal_kind=self.goal_spec.kind.value,
             )
         except Exception:
-            return self.fallback.decide(event, history)
-        return self._validate_llm_action(action, event, history)
+            return self._fallback_decide(event, history)
+        self.last_decision_source = "llm"
+        validated = self._validate_llm_action(action, event, history)
+        if key is not None:
+            self._remember(key, validated)
+        return validated
+
+    def _fallback_decide(
+        self, event: Event, history: Sequence[Event]
+    ) -> Action:
+        self.last_decision_source = "fallback"
+        return self.fallback.decide(event, history)
+
+    def _cache_key(self, event: Event) -> tuple | None:
+        if event.type is not EventType.PROMPT:
+            return None
+        options = event.meta.get("options") or []
+        option_key = tuple(
+            (str(option.get("digit", "")), str(option.get("label", "")))
+            for option in options
+        )
+        return (
+            self.goal_spec.kind.value,
+            self.goal_spec.description,
+            bool(event.meta.get("voice")),
+            event.text,
+            option_key,
+        )
+
+    def _remember(self, key: tuple, action: Action) -> None:
+        if key not in self.cache and len(self.cache) >= self._CACHE_LIMIT:
+            self.cache.pop(next(iter(self.cache)), None)
+        self.cache[key] = action
+
+    _CACHE_LIMIT = 256
 
     def _validate_llm_action(
         self, action: Action, event: Event, history: Sequence[Event]
@@ -247,7 +364,7 @@ class LLMPolicy:
             ActionType.END_CALL,
         ):
             # Completion and safety actions are deterministic, not LLM choices.
-            return self.fallback.decide(event, history)
+            return self._fallback_decide(event, history)
         options = event.meta.get("options", [])
         if not options:
             return action
@@ -261,11 +378,11 @@ class LLMPolicy:
                 for option in options
             ):
                 # A self-service entry exists; do not abandon the query yet.
-                return self.fallback.decide(event, history)
+                return self._fallback_decide(event, history)
         digits = {str(option.get("digit")) for option in options}
         if action.type is ActionType.DTMF:
             if action.value not in digits:
-                return self.fallback.decide(event, history)
+                return self._fallback_decide(event, history)
             chosen = next(
                 (
                     option
@@ -284,18 +401,18 @@ class LLMPolicy:
                     )
                 ):
                     # Do not hand off before trying an available self-service entry.
-                    return self.fallback.decide(event, history)
+                    return self._fallback_decide(event, history)
                 if any(
                     not self._is_human_option(option)
                     and self._has_goal_keyword(option)
                     for option in options
                 ) and not self._has_goal_keyword(chosen):
                     # A more specific query entry exists; let rules pick it.
-                    return self.fallback.decide(event, history)
+                    return self._fallback_decide(event, history)
                 if not self._matches_goal(chosen):
                     # No explicit query signal: use deterministic menu order
                     # instead of an LLM guess about unlabeled options.
-                    return self.fallback.decide(event, history)
+                    return self._fallback_decide(event, history)
             elif (
                 chosen is not None
                 and not self._is_human_option(chosen)
@@ -304,7 +421,7 @@ class LLMPolicy:
             ):
                 # A direct human option exists and the chosen entry is unrelated;
                 # do not let the LLM wander before a handoff.
-                return self.fallback.decide(event, history)
+                return self._fallback_decide(event, history)
             return action
         if action.type is ActionType.SPEAK and not event.meta.get("voice"):
             for option in options:
@@ -315,7 +432,7 @@ class LLMPolicy:
                         value=str(option["digit"]),
                         reason=f"llm speak mapped to option: {label}",
                     )
-            return self.fallback.decide(event, history)
+            return self._fallback_decide(event, history)
         return action
 
     def _is_human_option(self, option: dict) -> bool:

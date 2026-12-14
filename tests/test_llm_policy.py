@@ -4,6 +4,7 @@ import io
 import json
 import os
 import tempfile
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -60,9 +61,11 @@ class FakeClient:
         self.action = action
         self.error = error
         self.calls = 0
+        self.goals: list[str] = []
 
     def decide(self, goal, event, history, goal_kind="handoff"):
         self.calls += 1
+        self.goals.append(goal)
         if self.error is not None:
             raise self.error
         return self.action
@@ -148,11 +151,11 @@ class GoalTests(unittest.TestCase):
         policy.set_goal(CallGoal.from_text("查流量"))
         event = Event(
             EventType.PROMPT,
-            "话费查询请按1，流量查询请按2",
+            "业务查询请按1，业务办理请按2",
             {
                 "options": [
-                    {"digit": "1", "label": "话费查询"},
-                    {"digit": "2", "label": "流量查询"},
+                    {"digit": "1", "label": "业务查询"},
+                    {"digit": "2", "label": "业务办理"},
                 ]
             },
         )
@@ -160,6 +163,7 @@ class GoalTests(unittest.TestCase):
         self.assertEqual(action.type, ActionType.DTMF)
         self.assertEqual(action.value, "2")
         self.assertEqual(client.calls, 1)
+        self.assertEqual(client.goals, ["查流量"])
 
     def test_llm_policy_reports_answer_without_llm(self) -> None:
         client = FakeClient(error=AssertionError("LLM must not be called"))
@@ -369,22 +373,23 @@ class LLMPolicyTests(unittest.TestCase):
             self.assertEqual(action.value, "1")
 
     def test_speak_on_keypad_menu_maps_to_option(self) -> None:
-        client = FakeClient(action=Action(ActionType.SPEAK, "转人工", "llm"))
+        client = FakeClient(action=Action(ActionType.SPEAK, "办理", "llm"))
         policy = LLMPolicy(client, goal="转人工")
         event = Event(
             EventType.PROMPT,
-            "转人工请按0",
+            "请选择服务",
             {
                 "options": [
                     {"digit": "1", "label": "查询"},
-                    {"digit": "0", "label": "转人工"},
+                    {"digit": "2", "label": "办理"},
                 ]
             },
         )
         action = policy.decide(event, [])
         self.assertEqual(action.type, ActionType.DTMF)
-        self.assertEqual(action.value, "0")
+        self.assertEqual(action.value, "2")
         self.assertIn("mapped", action.reason)
+        self.assertEqual(client.calls, 1)
 
     def test_speak_kept_on_voice_menu(self) -> None:
         expected = Action(ActionType.SPEAK, "转人工", "llm")
@@ -396,6 +401,137 @@ class LLMPolicyTests(unittest.TestCase):
             {"voice": True, "options": [{"digit": "0", "label": "转人工"}]},
         )
         self.assertEqual(policy.decide(event, []), expected)
+
+
+class LatencyFastPathTests(unittest.TestCase):
+    def test_clear_query_menu_skips_llm(self) -> None:
+        client = FakeClient(error=AssertionError("LLM must not be called"))
+        policy = LLMPolicy(client, goal="查话费")
+        event = Event(
+            EventType.PROMPT,
+            "话费查询请按1，转人工请按0",
+            {
+                "options": [
+                    {"digit": "1", "label": "话费查询"},
+                    {"digit": "0", "label": "转人工"},
+                ]
+            },
+        )
+        action = policy.decide(event, [])
+        self.assertEqual(action.type, ActionType.DTMF)
+        self.assertEqual(action.value, "1")
+        self.assertEqual(client.calls, 0)
+        self.assertEqual(policy.last_decision_source, "rule")
+
+    def test_clear_handoff_menu_skips_llm(self) -> None:
+        client = FakeClient(error=AssertionError("LLM must not be called"))
+        policy = LLMPolicy(client, goal="转人工")
+        event = Event(
+            EventType.PROMPT,
+            "查询请按1，转人工请按0",
+            {
+                "options": [
+                    {"digit": "1", "label": "查询"},
+                    {"digit": "0", "label": "转人工"},
+                ]
+            },
+        )
+        action = policy.decide(event, [])
+        self.assertEqual(action.type, ActionType.DTMF)
+        self.assertEqual(action.value, "0")
+        self.assertEqual(client.calls, 0)
+        self.assertEqual(policy.last_decision_source, "rule")
+
+    def test_ambiguous_query_menu_uses_llm(self) -> None:
+        client = FakeClient(action=Action(ActionType.DTMF, "2", "llm"))
+        policy = LLMPolicy(client, goal="查话费")
+        event = Event(
+            EventType.PROMPT,
+            "话费查询请按1，话费充值请按2",
+            {
+                "options": [
+                    {"digit": "1", "label": "话费查询"},
+                    {"digit": "2", "label": "话费充值"},
+                ]
+            },
+        )
+        action = policy.decide(event, [])
+        self.assertEqual(action.value, "2")
+        self.assertEqual(client.calls, 1)
+        self.assertEqual(policy.last_decision_source, "llm")
+
+    def test_repeated_menu_llm_decision_is_cached(self) -> None:
+        client = FakeClient(action=Action(ActionType.DTMF, "2", "llm"))
+        policy = LLMPolicy(client, goal="查话费")
+        event = Event(
+            EventType.PROMPT,
+            "话费查询请按1，话费充值请按2",
+            {
+                "options": [
+                    {"digit": "1", "label": "话费查询"},
+                    {"digit": "2", "label": "话费充值"},
+                ]
+            },
+        )
+        first = policy.decide(event, [])
+        second = policy.decide(event, [])
+        self.assertEqual(first, second)
+        self.assertEqual(client.calls, 1)
+        self.assertEqual(policy.last_decision_source, "cache")
+
+    def test_shared_cache_survives_new_policy_instance(self) -> None:
+        shared: dict = {}
+        client = FakeClient(action=Action(ActionType.DTMF, "2", "llm"))
+        event = Event(
+            EventType.PROMPT,
+            "话费查询请按1，话费充值请按2",
+            {
+                "options": [
+                    {"digit": "1", "label": "话费查询"},
+                    {"digit": "2", "label": "话费充值"},
+                ]
+            },
+        )
+        first = LLMPolicy(client, goal="查话费", cache=shared).decide(event, [])
+        second = LLMPolicy(client, goal="查话费", cache=shared).decide(event, [])
+        self.assertEqual(first, second)
+        self.assertEqual(client.calls, 1)
+
+    def test_hold_prompt_waits_without_llm(self) -> None:
+        client = FakeClient(error=AssertionError("LLM must not be called"))
+        policy = LLMPolicy(client, goal="转人工")
+        action = policy.decide(
+            Event(EventType.PROMPT, "正在为您转接人工客服，请稍候。"), []
+        )
+        self.assertEqual(action.type, ActionType.WAIT)
+        self.assertEqual(client.calls, 0)
+        self.assertEqual(policy.last_decision_source, "deterministic")
+
+    def test_menu_prompt_with_hold_words_still_uses_options(self) -> None:
+        client = FakeClient(error=AssertionError("LLM must not be called"))
+        policy = LLMPolicy(client, goal="查话费")
+        event = Event(
+            EventType.PROMPT,
+            "话费查询请按1，请稍候。",
+            {"options": [{"digit": "1", "label": "话费查询"}]},
+        )
+        action = policy.decide(event, [])
+        self.assertEqual(action.type, ActionType.DTMF)
+        self.assertEqual(action.value, "1")
+
+    def test_llm_timeout_falls_back_to_rules(self) -> None:
+        client = FakeClient(error=TimeoutError("budget exceeded"))
+        policy = LLMPolicy(client, goal="转人工")
+        event = Event(
+            EventType.PROMPT,
+            "请按1继续",
+            {"options": [{"digit": "1", "label": "继续"}]},
+        )
+        action = policy.decide(event, [])
+        self.assertEqual(action.type, ActionType.DTMF)
+        self.assertEqual(action.value, "1")
+        self.assertEqual(client.calls, 1)
+        self.assertEqual(policy.last_decision_source, "fallback")
 
 
 class ClientFallbackTests(unittest.TestCase):
@@ -470,6 +606,35 @@ class ClientFallbackTests(unittest.TestCase):
         self.assertEqual(action.type, ActionType.DTMF)
         self.assertEqual(budgets, [100, 200])
 
+    def test_slow_llm_is_aborted_at_total_timeout(self) -> None:
+        client = OpenAICompatibleClient(
+            LLMConfig(
+                api_key="test-key",
+                model="model-a",
+                fallback_models=(),
+                timeout=0.5,
+                total_timeout=0.15,
+            )
+        )
+        event = Event(
+            EventType.PROMPT,
+            "请选择",
+            {"options": [{"digit": "1", "label": "业务查询"}]},
+        )
+
+        def slow_urlopen(request, timeout=0):
+            time.sleep(1.0)
+            return FakeResponse(
+                completion('{"action":"dtmf","value":"1","reason":"slow"}')
+            )
+
+        start = time.monotonic()
+        with patch("agent.llm.urllib.request.urlopen", side_effect=slow_urlopen):
+            with self.assertRaises(TimeoutError):
+                client.decide("查话费", event, [])
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 0.6)
+
 
 class ParsingTests(unittest.TestCase):
     def test_config_defaults_to_zhipu(self) -> None:
@@ -480,9 +645,25 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(config.base_url, "https://open.bigmodel.cn/api/paas/v4")
         self.assertEqual(config.model, "glm-4.7-flash")
         self.assertEqual(config.max_tokens, 1200)
+        self.assertEqual(config.timeout, 2.5)
+        self.assertEqual(config.total_timeout, 3.0)
         self.assertEqual(
             config.fallback_models, ("glm-4.5-flash", "glm-4-flash-250414")
         )
+
+    def test_config_reads_llm_timeouts(self) -> None:
+        with patch("agent.llm.load_env_file"), patch.dict(
+            os.environ,
+            {
+                "LLM_API_KEY": "test-key",
+                "LLM_TIMEOUT": "1.5",
+                "LLM_TOTAL_TIMEOUT": "2.0",
+            },
+            clear=True,
+        ):
+            config = LLMConfig.from_env()
+        self.assertEqual(config.timeout, 1.5)
+        self.assertEqual(config.total_timeout, 2.0)
 
     def test_config_requires_key(self) -> None:
         with patch("agent.llm.load_env_file"), patch.dict(os.environ, {}, clear=True):

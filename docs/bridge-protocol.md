@@ -46,6 +46,8 @@ curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
 # {
 #   "action": {"type": "dtmf", "value": "0", "reason": "human option: 转人工"},
 #   "done": false,
+#   "elapsed_ms": 0.4,
+#   "decision_source": "rule",
 #   "progress": {
 #     "step": 1,
 #     "outcome": "incomplete",
@@ -65,6 +67,8 @@ curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
 #   "summary": null
 # }
 ```
+
+响应顶层的 `elapsed_ms` 是本次决策耗时（毫秒，bridge 内部从解析事件到产出动作，可直接用于端上延迟统计）；`decision_source` 是决策来源：`goal`（查询目标达成）/ `deterministic`（等待/核验/真人/挂断等确定性规则）/ `repeat`（菜单重复保护）/ `rule`（菜单规则或快路径）/ `cache`（LLM 决策缓存）/ `llm` / `fallback`（LLM 失败或超时后回退规则）。
 
 ## 事件
 
@@ -169,6 +173,16 @@ curl -s -X POST http://127.0.0.1:8765/calls/<call_id>/events \
 | `handoff` | — | 停止自动化，高优先级通知用户接管 |
 | `report` | 查询结果文本 | 展示/播报结果；单目标结束通话，目标链继续下一项 |
 | `end_call` | — | 挂断或停止 Agent |
+
+## 延迟与实时预算
+
+`--policy llm` 下 bridge 尽量不调用 LLM，避免把模型延迟带进通话：
+
+- 查询结果（`report`）、身份核验、真人、挂断、用户接管，以及等待/转接/排队播报（如「正在为您转接，请稍候」「请勿挂机」）都走确定性规则，`decision_source` 为 `goal` 或 `deterministic`。
+- 明确菜单走规则快路径（`rule`）：转人工目标优先直接选人工入口；只有唯一选项命中目标关键词时才直接按键；歧义菜单和语音菜单才交给 LLM。
+- 相同目标 + 相同播报文本 + 相同选项的 LLM 决策会缓存（`cache`，上限 256 条，bridge 进程内跨会话共享），重复菜单不再请求模型。
+- LLM 有硬实时预算：单次请求默认 2.5s、一次决策总预算默认 3.0s（含备选模型回退），可用环境变量 `LLM_TIMEOUT` / `LLM_TOTAL_TIMEOUT` 调整；超时或报错会中止请求并回退规则（`fallback`）。
+- 规则策略（默认）不调用 LLM，决策耗时通常远小于 1ms。
 
 ## 约束
 

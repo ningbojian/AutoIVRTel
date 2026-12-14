@@ -140,6 +140,16 @@ class BridgeSessionTests(unittest.TestCase):
         self.assertEqual(event.type, EventType.PROMPT)
         self.assertTrue(event.meta["voice"])
 
+    def test_push_reports_elapsed_and_source(self) -> None:
+        bridge = BridgeSession(goal="查话费")
+        response = bridge.push(
+            {"type": "prompt", "text": "话费查询请按1，转人工请按0"}
+        )
+        self.assertEqual(response["action"]["type"], "dtmf")
+        self.assertEqual(response["action"]["value"], "1")
+        self.assertGreaterEqual(response["elapsed_ms"], 0.0)
+        self.assertEqual(response["decision_source"], "rule")
+
 
 if __name__ == "__main__":
     unittest.main()

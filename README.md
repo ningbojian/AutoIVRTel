@@ -52,7 +52,7 @@ python -m agent --goal "查话费 → 查流量 → 转人工"    # 也可用箭
 python -m agent --tree agent/trees/bank.json --goal 查账单
 python -m agent --tree agent/trees/voice_carrier.json --goal 查流量
 python -m agent --json                   # JSON 决策日志 + 摘要
-python -m unittest discover -s tests -v  # 79 个离线测试
+python -m unittest discover -s tests -v  # 90 个离线测试
 ```
 
 评估所有场景（按目标链）：
@@ -107,7 +107,9 @@ PowerShell 用 `$env:LLM_API_KEY="..."`。也可以把配置写到项目根目�
 - 免费推理模型会先输出思考内容；`max_tokens` 太小会把 JSON 截断。默认 `LLM_MAX_TOKENS=1200`，截断时还会自动加倍重试一次。
 - 请求带 `response_format={"type":"json_object"}`；若某个兼容端点不支持，会自动去掉该参数重试。
 - 换其他 OpenAI 兼容服务只需改 `LLM_BASE_URL` / `LLM_MODEL`；可用 `LLM_FALLBACK_MODELS` 配置逗号分隔的备选模型。
-- LLM 只处理菜单事件；等待、身份核验、真人、查询结果、挂断走确定性规则；LLM 只能选按键/语音/请求人工/等待，不能自行结束通话或宣告完成；调用失败自动回退规则策略。
+- LLM 只处理菜单事件；等待/转接/排队播报（如「正在为您转接，请稍候」）、身份核验、真人、查询结果、挂断走确定性规则；LLM 只能选按键/语音/请求人工/等待，不能自行结束通话或宣告完成；调用失败自动回退规则策略。
+- 延迟优化（`--policy llm` 也生效）：明确菜单先走规则快路径（直接选人工入口，或唯一命中目标关键词的选项），不调用 LLM；相同目标+菜单+选项的 LLM 决策会缓存（上限 256 条，bridge 进程内跨会话共享）；只有歧义菜单和语音菜单才请求 LLM。
+- LLM 有硬实时预算：单次请求默认 2.5s、一次决策（含备选模型回退）总预算默认 3.0s，可用 `LLM_TIMEOUT` / `LLM_TOTAL_TIMEOUT` 调整；超时会中止请求并回退规则策略，不会阻塞通话。bridge 每次响应带 `elapsed_ms` 和 `decision_source`（`rule` / `cache` / `llm` / `fallback` 等），方便端上统计延迟。
 - LLM 提示里会带目标类型：`query` 优先自助查询入口，`handoff` 优先人工；没有明确查询信号时回退规则菜单顺序，避免模型猜错未标注的选项。
 - 免费模型仍可能限流或下线，具体额度以智谱控制台为准。
 
@@ -206,7 +208,7 @@ agent/
   bridge.py      执行端 HTTP bridge
   evaluate.py    全场景评估
   trees/         6 棵示例 IVR 树（虚构菜单，默认运营商）
-tests/           79 个离线测试
+tests/           90 个离线测试
 docs/            执行端方案与 bridge 协议
 REVIEW.md        验收记录：决定、疑问、限制
 ```

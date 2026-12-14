@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -35,6 +37,10 @@ DEFAULT_BASE_URL = "https://open.bigmodel.cn/api/paas/v4"
 DEFAULT_MODEL = "glm-4.7-flash"
 DEFAULT_FALLBACK_MODELS = ("glm-4.5-flash", "glm-4-flash-250414")
 DEFAULT_MAX_TOKENS = 1200
+# Real-time IVR calls cannot wait for a slow reasoning model: cap one HTTP
+# request and the whole decision (including model fallbacks) with a deadline.
+DEFAULT_TIMEOUT = 2.5
+DEFAULT_TOTAL_TIMEOUT = 3.0
 
 
 def load_env_file(path: Path | None = None) -> None:
@@ -73,7 +79,8 @@ class LLMConfig:
     api_key: str
     base_url: str = DEFAULT_BASE_URL
     model: str = DEFAULT_MODEL
-    timeout: float = 30.0
+    timeout: float = DEFAULT_TIMEOUT
+    total_timeout: float = DEFAULT_TOTAL_TIMEOUT
     temperature: float = 0.2
     max_tokens: int = DEFAULT_MAX_TOKENS
     fallback_models: tuple[str, ...] = DEFAULT_FALLBACK_MODELS
@@ -86,6 +93,8 @@ class LLMConfig:
             )
         if self.max_tokens <= 0:
             raise ValueError("LLM_MAX_TOKENS 必须是正整数")
+        if self.timeout <= 0 or self.total_timeout <= 0:
+            raise ValueError("LLM_TIMEOUT 和 LLM_TOTAL_TIMEOUT 必须是正数")
 
     @classmethod
     def from_env(cls) -> "LLMConfig":
@@ -116,6 +125,10 @@ class LLMConfig:
             or os.environ.get("ZAI_MODEL")
             or os.environ.get("OPENAI_MODEL")
             or DEFAULT_MODEL,
+            timeout=float(os.environ.get("LLM_TIMEOUT") or DEFAULT_TIMEOUT),
+            total_timeout=float(
+                os.environ.get("LLM_TOTAL_TIMEOUT") or DEFAULT_TOTAL_TIMEOUT
+            ),
             max_tokens=int(
                 os.environ.get("LLM_MAX_TOKENS") or DEFAULT_MAX_TOKENS
             ),
@@ -176,12 +189,34 @@ def parse_action(payload: dict) -> Action:
     return Action(ActionType(action_value), value=value, reason=reason)
 
 
+def _run_with_deadline(func, timeout: float):
+    """Run ``func`` in a daemon thread and give up after ``timeout`` seconds."""
+    outcome: dict = {}
+
+    def worker() -> None:
+        try:
+            outcome["value"] = func()
+        except BaseException as exc:  # re-raised in the caller thread
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=worker, name="autivrtel-llm", daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        raise TimeoutError(f"LLM 决策超过实时预算 {timeout:.1f}s")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
+
+
 class OpenAICompatibleClient:
     """Calls ``{base_url}/chat/completions`` and parses one JSON action.
 
     Free models are often rate-limited or return a truncated answer when the
     reasoning budget is too small, so the client walks a model fallback list
-    and retries once with a larger token budget.
+    and retries once with a larger token budget. One decision is still capped
+    by ``total_timeout`` as a hard wall-clock deadline; slower models are
+    abandoned so the caller can fall back to deterministic rules.
     """
 
     def __init__(self, config: LLMConfig) -> None:
@@ -211,10 +246,20 @@ class OpenAICompatibleClient:
                 "content": build_user_message(goal, event, history, goal_kind),
             },
         ]
+        return _run_with_deadline(
+            lambda: self._decide_within_budget(messages),
+            self.config.total_timeout,
+        )
+
+    def _decide_within_budget(self, messages: list[dict]) -> Action:
+        deadline = time.monotonic() + self.config.total_timeout
         failures: list[str] = []
         for model in self.model_candidates():
+            if deadline - time.monotonic() <= 0.05:
+                failures.append("deadline exceeded before next model")
+                break
             try:
-                action = self._decide_with_model(model, messages)
+                action = self._decide_with_model(model, messages, deadline)
             except urllib.error.HTTPError as exc:
                 detail = self._http_detail(exc)
                 failures.append(f"{model}: HTTP {exc.code} {detail}".strip())
@@ -232,10 +277,16 @@ class OpenAICompatibleClient:
         self.last_error = RuntimeError("; ".join(failures) or "no model available")
         raise self.last_error
 
-    def _decide_with_model(self, model: str, messages: list[dict]) -> Action:
+    def _decide_with_model(
+        self, model: str, messages: list[dict], deadline: float
+    ) -> Action:
         max_tokens = self.config.max_tokens
         for attempt in (0, 1):
-            body = self._post_with_json_fallback(model, messages, max_tokens)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.05:
+                raise TimeoutError("no time left for model call")
+            timeout = min(self.config.timeout, remaining)
+            body = self._post_with_json_fallback(model, messages, max_tokens, timeout)
             choice = (body.get("choices") or [{}])[0]
             message = choice.get("message") or {}
             content = self._message_content(message)
@@ -249,15 +300,19 @@ class OpenAICompatibleClient:
         raise ValueError("LLM response truncated")
 
     def _post_with_json_fallback(
-        self, model: str, messages: list[dict], max_tokens: int
+        self,
+        model: str,
+        messages: list[dict],
+        max_tokens: int,
+        timeout: float,
     ) -> dict:
         try:
-            return self._post(model, messages, max_tokens, json_mode=True)
+            return self._post(model, messages, max_tokens, json_mode=True, timeout=timeout)
         except urllib.error.HTTPError as exc:
             if exc.code != 400:
                 raise
             # Some OpenAI-compatible endpoints do not support response_format.
-            return self._post(model, messages, max_tokens, json_mode=False)
+            return self._post(model, messages, max_tokens, json_mode=False, timeout=timeout)
 
     def _post(
         self,
@@ -265,6 +320,7 @@ class OpenAICompatibleClient:
         messages: list[dict],
         max_tokens: int,
         json_mode: bool,
+        timeout: float,
     ) -> dict:
         payload = {
             "model": model,
@@ -283,7 +339,7 @@ class OpenAICompatibleClient:
             },
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=self.config.timeout) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
 
     @staticmethod
