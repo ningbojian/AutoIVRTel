@@ -4,7 +4,7 @@
 
 开源的全自动 IVR 电话代办 Agent。目标不是陪聊，而是完成用户委托的目标：**拨号 → 导航/分流 → 查询结果或排队 → 带回答案 / 到达人工 → 通知用户接管**。查询类目标（话费、流量、套餐、账单）直接带回结果；转人工目标到达真人后交接。目标可以是有序链，例如“查话费 → 转人工”“查话费 → 查流量 → 转人工”。
 
-当前状态：Python 决策端可完整运行（规则 + LLM + 模拟器 + 评估 + 执行端 HTTP bridge + 实时进度摘要）；LLM 策略默认使用智谱免费文本模型 **GLM-4.7-Flash**，已用真实 key 跑通，过载时自动回退 `glm-4.5-flash` / `glm-4-flash-250414`。目标已泛化为**转人工 / 查话费 / 查流量 / 查套餐 / 查账单**，并支持**有序目标链**（查询结果出来后继续下一个目标，人工放最后）。**Android 执行端尚未实现**，方案见 [docs/android-executor.md](docs/android-executor.md)；V1 语音方案已确定为**端侧 sherpa-onnx ASR + 系统 TTS**。验收记录、待定事项和已知限制见 [REVIEW.md](REVIEW.md)。
+当前状态：Python 决策端可完整运行（规则 + LLM + 模拟器 + 评估 + 执行端 HTTP bridge + 实时进度摘要）；LLM 策略默认使用智谱免费文本模型 **GLM-4.7-Flash**，已用真实 key 跑通，过载时自动回退 `glm-4.5-flash` / `glm-4-flash-250414`。目标已泛化为**转人工 / 查话费 / 查流量 / 查套餐 / 查账单**，并支持**有序目标链**（查询结果出来后继续下一个目标，人工放最后）。**Android V0 通话副驾已实现**（独立仓库 [AutoIVRTel-Android](https://github.com/ningbojian/AutoIVRTel-Android)：拨号/免提/系统 ASR/提示/通知，内置模拟通话与语音模拟），方案见 [docs/android-executor.md](docs/android-executor.md)；V1 语音方案已确定为**端侧 sherpa-onnx ASR + 系统 TTS**。验收记录、待定事项和已知限制见 [REVIEW.md](REVIEW.md)。
 
 ## 为什么做
 
@@ -241,7 +241,7 @@ CLI 退出码以 `goal_reached` 为准：全部目标完成返回 0，否则返�
 - [x] 执行端 HTTP bridge + 协议
 - [x] 进度摘要（bridge/CLI）
 - [x] 运营商首发场景树
-- [x] Android V0 通话副驾（拨号/免提/系统 ASR/提示/通知，独立仓库）
+- [x] Android V0 通话副驾（拨号/免提/系统 ASR/提示/通知，独立仓库；含模拟通话与语音模拟）
 - [ ] Android V1 执行端（端上 ASR/TTS、自动 DTMF、通知接管）
 - [ ] 端侧 ASR（sherpa-onnx 中文流式模型 + 8kHz 重采样/准确率评测）
 - [ ] 真实热线采集与评测集
